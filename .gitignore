@@ -1,0 +1,65 @@
+# Segredos — o .env nunca vai para o git (modelo: robo/.env.exemplo)
+.env
+.env.*
+!.env.exemplo
+*.pem
+*.key
+*.p12
+credentials*.json
+client_secret*.json
+service-account*.json
+service_account*.json
+token*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Logs e evidências de execução do robô
+logs/
+*.log
+evidencias/
+debug_*.png
+debug_*.html
+screenshots/
+
+# Planilhas e exports com dados
+*.xlsx
+*.xls
+*.csv
+
+# Anexos baixados (NF-e, comprovantes) e imagens de execução
+anexos/
+downloads/
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.xml
+
+# Perfis e artefatos do Chrome / Selenium
+chrome-profile*/
+perfil-chrome*/
+User Data/
+chromedriver*
+*.crdownload
+
+# Locks
+*.lock
+~$*
+
+# Exports do n8n preenchidos com IDs reais (versione só o esteira-pedidos.json limpo)
+n8n/*-preenchido*.json
+n8n/*credential*
+
+# Sistema / editor
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/

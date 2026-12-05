@@ -1,0 +1,3274 @@
+{
+  "name": "Esteira de Pedidos com IA (vitrine)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -1664,
+        192
+      ],
+      "id": "e64c8734-a6e0-52c4-a091-3750e0cc1fe0",
+      "name": "Gatilho de tempo"
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "limit": 1,
+        "options": {
+          "jql": "={{ $('Config').first().json.JIRA_JQL }}"
+        }
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -1360,
+        192
+      ],
+      "id": "b589b541-32f6-5659-852d-d065e6bbc2fa",
+      "name": "Puxar Cards do Jira",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filtro de CARD — extrai do card do Jira os campos que a esteira usa.\n// Os IDs dos campos personalizados do Jira (customfield_*) variam por instância e NÃO ficam no\n// código: vêm do nó Config (JIRA_CAMPO_*, ou n8n Variables com o mesmo nome).\nconst CFG = $('Config').first().json;\nconst campoJira = (chave) => {\n  const id = String(CFG[chave] || \"\");\n  if (!/^customfield_\\d+$/.test(id)) {\n    throw new Error(`Campo do Jira não configurado: preencha ${chave} no nó Config (ou n8n Variable) com o ID da sua instância (customfield_<número>).`);\n  }\n  return id;\n};\nconst CAMPOS = {\n  numPedido: campoJira('JIRA_CAMPO_NUM_PEDIDO'),\n  cnpj: campoJira('JIRA_CAMPO_CNPJ'),\n  coleta: campoJira('JIRA_CAMPO_COLETA'),\n  entrega: campoJira('JIRA_CAMPO_ENTREGA'),\n  produto: campoJira('JIRA_CAMPO_PRODUTO'),\n  observacoes: campoJira('JIRA_CAMPO_OBSERVACOES'),\n  tarifa: campoJira('JIRA_CAMPO_TARIFA'),\n  temNotaColeta: campoJira('JIRA_CAMPO_TEM_NOTA_COLETA'),\n  temCartaCorrecao: campoJira('JIRA_CAMPO_TEM_CARTA_CORRECAO'),\n  transportador: campoJira('JIRA_CAMPO_TRANSPORTADOR')\n};\n\nfor (const item of $input.all()) {\n  const fields = item.json.fields || {};\n  const pedido = fields[CAMPOS.numPedido] || \"\";\n  const cnpj = fields[CAMPOS.cnpj] || \"\";\n  const coleta = fields[CAMPOS.coleta] || \"\";\n  const entrega = fields[CAMPOS.entrega] || \"\";\n  const produto = fields[CAMPOS.produto] || \"\";\n  const observacoes = fields[CAMPOS.observacoes] || \"\";\n  const tarifa = fields[CAMPOS.tarifa] || \"\";\n\n  // Perguntas do formulário do card (\"Tem nota da fazenda/coleta?\", \"Tem carta de correção?\")\n  const temColeta = (fields[CAMPOS.temNotaColeta] && fields[CAMPOS.temNotaColeta].value) ? fields[CAMPOS.temNotaColeta].value : \"\";\n  const temCartaCorrecao = (fields[CAMPOS.temCartaCorrecao] && fields[CAMPOS.temCartaCorrecao].value) ? fields[CAMPOS.temCartaCorrecao].value : \"\";\n\n  // Transportador: vem como objeto de lista no Jira\n  const transportadorObj = fields[CAMPOS.transportador] || {};\n  const transportador = transportadorObj.value || \"\";\n\n  // Remove sufixos societários para usar o nome como chave de busca nas bases\n  const regexSufixos = /\\s*(LTDA\\.?|S\\.?A\\.?|S\\/?A|TRANSPORTES|TRANSP|LOGISTICA)\\b/gi;\n  const clienteLimpo = transportador.replace(regexSufixos, '').trim();\n\n  // VITRINE: o ID da planilha NÃO entra mais em DadosGerais. Na versão original ele ia\n  // para cá e, por tabela, para o texto do prompt enviado ao modelo. O roteamento de\n  // planilha ficou só em \"Mapear Planilha do Cliente\", lendo o mapa do nó Config.\n  item.json.DadosGerais = {\n    Pedido: pedido,\n    CNPJ: cnpj,\n    Cliente_Aba_Sheets: clienteLimpo,\n    Transportador: transportador,\n    Coleta: coleta,\n    Entrega: entrega,\n    Produto: produto,\n    Observacoes: observacoes\n  };\n\n  item.json.clienteLimpo = clienteLimpo;\n\n  // Variáveis lidas pelos prompts dos agentes\n  item.json.TEM_COLETA = temColeta;\n  item.json.TEM_CARTA_CORRECAO = temCartaCorrecao;\n  item.json.TARIFA_INFORMADA = tarifa;\n}\nreturn $input.all();\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -736,
+        -16
+      ],
+      "id": "f097b7b3-353b-5138-a686-cb6f3a65dd0b",
+      "name": "Filtro de CARD"
+    },
+    {
+      "parameters": {
+        "resource": "issueAttachment",
+        "operation": "getAll",
+        "issueKey": "={{ $json.key }}",
+        "download": true
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -512,
+        -16
+      ],
+      "id": "1c39e849-df69-5c48-a57e-8660a82ad287",
+      "name": "Puxar Anexos",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Cria o molde vazio para receber os dados consolidados do card\nlet consolidado = {\n  STATUS_AUDITORIA: \"FALTA_DADOS\",\n  MOTIVO_REVISAO: \"\",\n  CLIENTE: \"NÃO ENCONTRADO\",\n  MUNICIPIO_CLIENTE: \"NÃO ENCONTRADO\",\n  CNPJ_CLIENTE: \"NÃO ENCONTRADO\",\n  IE_CLIENTE: \"NÃO ENCONTRADO\",\n  REMETENTE: \"NÃO ENCONTRADO\",\n  MUNICIPIO_REM: \"NÃO ENCONTRADO\",\n  UF_REM: \"NÃO ENCONTRADO\",\n  CNPJ_REM: \"NÃO ENCONTRADO\",\n  IE_REM: \"NÃO ENCONTRADO\",\n  DESTINATARIO: \"NÃO ENCONTRADO\",\n  MUNICIPIO_DEST: \"NÃO ENCONTRADO\",\n  UF_DEST: \"NÃO ENCONTRADO\",\n  CNPJ_DEST: \"NÃO ENCONTRADO\",\n  IE_DEST: \"NÃO ENCONTRADO\",\n  COLETA: \"NÃO ENCONTRADO\",\n  ORIGEM: \"NÃO ENCONTRADO\",\n  UF_ORIGEM: \"NÃO ENCONTRADO\",\n  CNPJ_COLETA: \"NÃO ENCONTRADO\",\n  IE_COLETA: \"NÃO ENCONTRADO\",\n  ENTREGA: \"NÃO ENCONTRADO\",\n  DESTINO: \"NÃO ENCONTRADO\",\n  UF_DESTINO: \"NÃO ENCONTRADO\",\n  CNPJ_ENTREGA: \"NÃO ENCONTRADO\",\n  IE_ENTREGA: \"NÃO ENCONTRADO\",\n  COMPLEMENTO: \"NÃO ENCONTRADO\",\n  MERCADORIA: \"NÃO ENCONTRADO\",\n  TARIFA: \"NÃO ENCONTRADO\",\n  NUM_PEDIDO: \"NÃO ENCONTRADO\",\n  FRETE_POR_CONTA: \"NÃO ENCONTRADO\",\n  CFOP: \"NÃO ENCONTRADO\"\n};\n\nlet docsLidos = [];\nlet motivosRejeicao = [];\n\n// 2. Extrai e guarda as respostas em JSON\nfor (const item of $input.all()) {\n  let textoBruto = \"\";\n  if (item.json && item.json.content && item.json.content.parts) {\n    textoBruto = item.json.content.parts[0].text;\n  } else if (item.json && item.json.text) {\n    textoBruto = item.json.text;\n  } else if (typeof item.json === 'string') {\n    textoBruto = item.json;\n  }\n\n  if (!textoBruto) continue;\n  let textoLimpo = textoBruto.replace(/```json/gi, '').replace(/```/g, '').trim();\n\n  try {\n    let objExtraido = JSON.parse(textoLimpo);\n    docsLidos.push(objExtraido);\n  } catch (erro) {\n    motivosRejeicao.push(\"Falha ao ler anexo: \" + erro.message);\n  }\n}\n\n// ==========================================\n// 🛡️ EXTRAÇÃO DE DADOS DA FONTE LIMPA (FILTRO DE CARD)\n// ==========================================\n// VITRINE: removido o fallback para um nó que não existe ('Puxar Card do Jira'), que só\n// \"funcionava\" porque um catch vazio engolia o erro. Um card por execução => .first() é o card.\nconst cardJira = $('Puxar Cards do Jira').first().json;\n\n// CNPJ do pagador no card é OPCIONAL: sem JIRA_CAMPO_CNPJ_PAGADOR configurado no Config,\n// a eleição da nota principal só pula este critério.\nconst idCampoPagador = String($('Config').first().json.JIRA_CAMPO_CNPJ_PAGADOR || \"\");\nlet cnpjPagadorJira = \"\";\ntry {\n  if (/^customfield_\\d+$/.test(idCampoPagador)) {\n    cnpjPagadorJira = cardJira.fields[idCampoPagador] || \"\";\n  }\n  cnpjPagadorJira = cnpjPagadorJira.toString().replace(/[^0-9]/g, '');\n} catch(e) {}\n\nlet nomeClienteJira = \"\";\ntry {\n  nomeClienteJira = $('Filtro de CARD').first().json.DadosGerais.Cliente || $('Filtro de CARD').first().json.DadosGerais.Cliente_Aba_Sheets || \"\";\n  nomeClienteJira = nomeClienteJira.toUpperCase().trim();\n} catch(e) {}\n\nlet palavraChaveCliente = nomeClienteJira.split(\" \")[0] || \"\";\nif (palavraChaveCliente.length < 3) {\n  palavraChaveCliente = \"\";\n}\n\n// ==========================================\n// 3. 🎯 ELEGE A NOTA PRINCIPAL (A CASCATA)\n// ==========================================\nlet notasAprovadas = docsLidos.filter(doc => doc.STATUS_AUDITORIA === \"APROVADO\");\nlet principal = null;\n\n// 🏆 PRIORIDADE OURO: O Pagador é o REMETENTE\nif (cnpjPagadorJira !== \"\") {\n  principal = notasAprovadas.find(doc => {\n    let cnpjRem = doc.CNPJ_REM ? doc.CNPJ_REM.toString().replace(/[^0-9]/g, '') : \"\";\n    return cnpjRem === cnpjPagadorJira;\n  });\n}\n\n// 🥈 PRIORIDADE PRATA: O Pagador é o Destinatário/Cliente\nif (!principal && cnpjPagadorJira !== \"\") {\n  principal = notasAprovadas.find(doc => {\n    let cnpjCli = doc.CNPJ_CLIENTE ? doc.CNPJ_CLIENTE.toString().replace(/[^0-9]/g, '') : \"\";\n    let cnpjDest = doc.CNPJ_DEST ? doc.CNPJ_DEST.toString().replace(/[^0-9]/g, '') : \"\";\n    return (cnpjCli === cnpjPagadorJira || cnpjDest === cnpjPagadorJira);\n  });\n}\n\n// 🥉 PRIORIDADE BRONZE: Bate pelo Nome do Cliente\nif (!principal && palavraChaveCliente !== \"\") {\n  principal = notasAprovadas.find(doc => {\n     let nomeRem = doc.REMETENTE ? doc.REMETENTE.toUpperCase() : \"\";\n     let nomeCli = doc.CLIENTE ? doc.CLIENTE.toUpperCase() : \"\";\n     return nomeRem.includes(palavraChaveCliente) || nomeCli.includes(palavraChaveCliente);\n  });\n}\n\n// 🛡️ PRIORIDADE AÇO: Filtro Anti-Fazenda Clássico\nif (!principal) {\n  let notasValidas = notasAprovadas.filter(doc => doc.CFOP && doc.CFOP !== \"NÃO ENCONTRADO\" && doc.CFOP !== \"\");\n\n  if (notasValidas.length > 1) {\n     principal = notasValidas.find(doc => {\n         let nomeRem = doc.REMETENTE ? doc.REMETENTE.toUpperCase() : \"\";\n         return !nomeRem.includes(\"FAZENDA\") && !nomeRem.includes(\"SITIO\") && !nomeRem.includes(\"ARMAZEM\") && !nomeRem.includes(\"CHACARA\");\n     });\n  }\n\n  if (!principal && notasValidas.length > 0) {\n      principal = notasValidas[0];\n  }\n}\n\n// Fallback Final\nif (!principal && notasAprovadas.length > 0) {\n  principal = notasAprovadas[0];\n}\n\n// ==========================================\n// 4. PREENCHE O OBJETO BASE\n// ==========================================\nif (principal) {\n  consolidado.STATUS_AUDITORIA = \"APROVADO\";\n\n  for (let chave in principal) {\n    let valor = principal[chave] ? principal[chave].toString().trim() : \"\";\n\n    if (valor && valor !== \"NÃO ENCONTRADO\" && valor !== \"\") {\n       // 🛑 REGRA DE FERRO DA TARIFA: Ignora completamente qualquer tarifa da Nota Principal\n       if (chave === \"TARIFA\") continue;\n\n       consolidado[chave] = valor;\n    }\n  }\n} else {\n  consolidado.STATUS_AUDITORIA = \"FALTA_DADOS\";\n  let erros = docsLidos.map(d => d.MOTIVO_REVISAO).filter(m => m && m.trim() !== \"\");\n  consolidado.MOTIVO_REVISAO = erros.length > 0 ? erros.join(\" | \") : motivosRejeicao.join(\" | \");\n}\n\n// Garante que a tarifa comece vazia\nconsolidado.TARIFA = \"NÃO ENCONTRADO\";\n\n// ==========================================\n// 4.5. 🚨 APLICAÇÃO DA CARTA DE CORREÇÃO (SOBERANA)\n// ==========================================\nlet cartaCorrecao = docsLidos.find(doc => doc.STATUS_AUDITORIA === \"CARTA_CORRECAO\");\n\nif (cartaCorrecao && consolidado.STATUS_AUDITORIA === \"APROVADO\") {\n    for (let chave in cartaCorrecao) {\n        let valorCarta = cartaCorrecao[chave] ? cartaCorrecao[chave].toString().trim() : \"\";\n\n        // Só processa se o campo da carta tiver algo útil e não for os campos de controle do JSON\n        if (valorCarta && valorCarta !== \"NÃO ENCONTRADO\" && valorCarta !== \"\" &&\n            chave !== \"STATUS_AUDITORIA\" && chave !== \"MOTIVO_REVISAO\" && chave !== \"COMPLEMENTO\") {\n\n            // Se o valor for diferente do que está no consolidado, a carta de correção ESMAGA a informação\n            if (consolidado[chave] !== valorCarta) {\n                consolidado[chave] = valorCarta;\n\n                // Grava o rastro da auditoria no complemento\n                let avisoLogs = `[⚠️ ${chave} alterado via Carta Correção]`;\n                if (consolidado.COMPLEMENTO === \"NÃO ENCONTRADO\" || !consolidado.COMPLEMENTO) {\n                    consolidado.COMPLEMENTO = avisoLogs;\n                } else if (!consolidado.COMPLEMENTO.includes(avisoLogs)) {\n                    consolidado.COMPLEMENTO += ` ${avisoLogs}`;\n                }\n            }\n        }\n    }\n}\n\n// ==========================================\n// 5. BLINDAGEM LOGÍSTICA INTELIGENTE DOS ANEXOS SECUNDÁRIOS\n// ==========================================\nlet camposColeta = [\"COLETA\", \"ORIGEM\", \"UF_ORIGEM\", \"CNPJ_COLETA\", \"IE_COLETA\"];\nlet camposEntrega = [\"ENTREGA\", \"DESTINO\", \"UF_DESTINO\", \"CNPJ_ENTREGA\", \"IE_ENTREGA\"];\n\nfor (let doc of docsLidos) {\n  if (doc === principal) continue;\n\n  // 🚑 OPERAÇÃO RESGATE: O anexo secundário é o dono da Tarifa\n  let temTarifaValida = (doc.TARIFA && doc.TARIFA !== \"NÃO ENCONTRADO\" && doc.TARIFA !== \"\" && doc.TARIFA !== \"0\" && doc.TARIFA !== \"0,00\" && doc.TARIFA !== \"0.00\");\n\n  if (temTarifaValida) {\n      consolidado.TARIFA = doc.TARIFA;\n  }\n\n  if (doc.STATUS_AUDITORIA !== \"NOTA_COMPLEMENTAR\" && doc.STATUS_AUDITORIA !== \"COMPROVANTE_TARIFA\") continue;\n\n  for (let chave in doc) {\n    if (chave === \"STATUS_AUDITORIA\" || chave === \"MOTIVO_REVISAO\" || chave === \"TARIFA\") continue;\n\n    let valor = doc[chave] ? doc[chave].toString().trim() : \"\";\n\n    if (valor && valor !== \"NÃO ENCONTRADO\" && valor !== \"\") {\n       let isZero = (valor === \"0\" || valor === \"0,00\" || valor === \"0.00\" || valor === \"0,0\" || valor === \"0.0\");\n       if (isZero && consolidado[chave] !== \"NÃO ENCONTRADO\") continue;\n\n       if (camposColeta.includes(chave)) {\n           if (consolidado[chave] === \"NÃO ENCONTRADO\" || consolidado[chave] === \"\") {\n               consolidado[chave] = valor;\n           }\n       } else if (camposEntrega.includes(chave)) {\n           if (consolidado[chave] === \"NÃO ENCONTRADO\" || consolidado[chave] === \"\") {\n               consolidado[chave] = valor;\n           }\n       } else {\n           if (consolidado[chave] === \"NÃO ENCONTRADO\" || consolidado[chave] === \"\") {\n               consolidado[chave] = valor;\n           }\n       }\n    }\n  }\n}\n\n// ==========================================\n// 5.5. A COLETA DA NOTA COMPLEMENTAR SOBREPOE A DA PRINCIPAL\n// ==========================================\n// Regra do prompt do Extrator: \"Fallback de Documento Duplo: se houver uma Nota Complementar\n// anexada, a coleta DEVE ser extraida dela, IGNORANDO a Principal.\"\n// A secao 5 acima so preenche LACUNA (nao sobrescreve). Como a secao 4 ja copiou a coleta da\n// principal, sem este bloco a principal ganha -- o inverso da regra. Ver docs/RISCOS.md.\n//\n// Os campos de IDENTIDADE sao trocados em BLOCO, de proposito: pegar o CNPJ de um documento e a\n// IE de outro montaria um local de coleta que nao existe (e a REGRA ANTI-ROUBO do prompt).\n// Os campos de LOCAL sao trocados so quando a complementar os informa, para nao apagar a\n// origem que o BOT Rotas Brasil usa no calculo do pedagio.\nconst camposIdentidadeColeta = [\"COLETA\", \"CNPJ_COLETA\", \"IE_COLETA\"];\nconst camposLocalColeta = [\"ORIGEM\", \"UF_ORIGEM\"];\n\nconst temValor = (v) => {\n    const t = v ? v.toString().trim() : \"\";\n    return (t !== \"\" && t !== \"NÃO ENCONTRADO\" && t !== \"N/A\");\n};\n\nconst complementarComColeta = docsLidos.find(d =>\n    d !== principal &&\n    d.STATUS_AUDITORIA === \"NOTA_COMPLEMENTAR\" &&\n    (temValor(d.CNPJ_COLETA) || temValor(d.COLETA))\n);\n\nif (complementarComColeta) {\n    for (let chave of camposIdentidadeColeta) {\n        consolidado[chave] = temValor(complementarComColeta[chave])\n            ? complementarComColeta[chave].toString().trim()\n            : \"NÃO ENCONTRADO\";\n    }\n    for (let chave of camposLocalColeta) {\n        if (temValor(complementarComColeta[chave])) {\n            consolidado[chave] = complementarComColeta[chave].toString().trim();\n        }\n    }\n}\n\n// ==========================================\n// 6. REPESCAGEM DA FAZENDA (CRUZAMENTO ESTRITO)\n// ==========================================\nconst padroniza = (texto) => {\n    if (!texto) return \"\";\n    return texto.toString()\n        .normalize(\"NFD\")\n        .replace(/[\\u0300-\\u036f]/g, \"\")\n        .replace(/[\\r\\n\\t]/g, \" \")\n        .replace(/[^A-Z0-9 ]/gi, \" \")\n        .replace(/\\s+/g, \" \")\n        .toUpperCase()\n        .trim();\n};\n\nlet semCnpjColeta = (!consolidado.CNPJ_COLETA || consolidado.CNPJ_COLETA === \"NÃO ENCONTRADO\" || consolidado.CNPJ_COLETA === \"\");\n\nif (semCnpjColeta) {\n    let origemMain = padroniza(consolidado.ORIGEM);\n    let ufOrigemMain = padroniza(consolidado.UF_ORIGEM);\n\n    for (let d of docsLidos) {\n        if (d === principal || d.STATUS_AUDITORIA === \"FALTA_DADOS\") continue;\n\n        let munRemAux = padroniza(d.MUNICIPIO_REM);\n        let ufRemAux = padroniza(d.UF_REM);\n\n        let isMesmaCidade = (origemMain !== \"\" && munRemAux !== \"\" && (origemMain.includes(munRemAux) || munRemAux.includes(origemMain)));\n        let isMesmoUF = (ufOrigemMain !== \"\" && ufRemAux !== \"\" && ufOrigemMain === ufRemAux);\n\n        if (isMesmaCidade && isMesmoUF) {\n            if (d.CNPJ_REM && d.CNPJ_REM !== \"NÃO ENCONTRADO\") {\n                consolidado.CNPJ_COLETA = d.CNPJ_REM.toString().trim();\n            }\n            if (d.IE_REM && d.IE_REM !== \"NÃO ENCONTRADO\") {\n                consolidado.IE_COLETA = d.IE_REM.toString().trim();\n            }\n            break;\n        }\n    }\n}\n\n// ==========================================\n// 7. BLINDAGEM DO CLIENTE (FRETE CIF/FOB)\n// ==========================================\nif (consolidado.FRETE_POR_CONTA && consolidado.FRETE_POR_CONTA.includes(\"0\")) {\n    consolidado.CLIENTE = consolidado.REMETENTE;\n    consolidado.CNPJ_CLIENTE = consolidado.CNPJ_REM;\n    consolidado.MUNICIPIO_CLIENTE = consolidado.MUNICIPIO_REM;\n    consolidado.IE_CLIENTE = consolidado.IE_REM;\n}\n/* COMENTADO PARA NÃO PUXAR A TRANSPORTADORA PARA O LUGAR DO CLIENTE\nelse if (consolidado.FRETE_POR_CONTA && consolidado.FRETE_POR_CONTA.includes(\"1\")) {\n    consolidado.CLIENTE = consolidado.DESTINATARIO;\n    consolidado.CNPJ_CLIENTE = consolidado.CNPJ_DEST;\n    consolidado.MUNICIPIO_CLIENTE = consolidado.MUNICIPIO_DEST;\n    consolidado.IE_CLIENTE = consolidado.IE_DEST;\n}\n*/\n\n// ==========================================\n// 8. LIMPEZA COMPLETA DA TARIFA E JIRA\n// ==========================================\nif (consolidado.TARIFA && consolidado.TARIFA !== \"NÃO ENCONTRADO\") {\n  consolidado.TARIFA = consolidado.TARIFA.toString().replace(/[^0-9.,]/g, '').trim();\n}\n\ntry {\n   let transportadoraLimpa = $('Filtro de CARD').first().json.DadosGerais.Transportador;\n   consolidado.TRANSPORTADOR_JIRA = transportadoraLimpa || \"\";\n} catch(e) {\n   consolidado.TRANSPORTADOR_JIRA = \"\";\n}\n\n// ==========================================\n// 8.5. 🔍 VERIFICAÇÃO CRUZADA DA COLETA (ANTI-DOCUMENTO-ERRADO)\n// ==========================================\n// Quando mais de um anexo informa o documento do local de coleta, os valores TÊM de coincidir.\n// Divergência = algum anexo entregou o documento de outra empresa (ex.: o EMITENTE/vendedor\n// de uma nota de origem, em vez do local físico de embarque). Ver docs/RISCOS.md.\nconst normalizarDoc = (v) => {\n    if (!v) return \"\";\n    return v.toString().replace(/\\D/g, '').replace(/^0+/, '');\n};\n\n// ⚖️ EXCEÇÃO OBRIGATÓRIA: a CARTA DE CORREÇÃO é SOBERANA (ver seção 4.5).\n// Ela existe justamente para DIVERGIR da nota principal — divergência entre carta e nota não é\n// conflito, é a correção funcionando. Se a carta define o documento da coleta, o assunto está\n// resolvido e não há o que comparar. Só se comparam entre si os anexos que são FONTE do dado\n// (principal e complementares), nunca o documento que CORRIGE.\nconst cartaDefiniuColeta = !!(cartaCorrecao && normalizarDoc(cartaCorrecao.CNPJ_COLETA) !== \"\");\n\n// HIERARQUIA DE AUTORIDADE SOBRE O DOCUMENTO DA COLETA\n//   nivel 1  CARTA_CORRECAO     -> soberana (secao 4.5)\n//   nivel 2  NOTA_COMPLEMENTAR  -> regra \"Fallback de Documento Duplo\" do prompt do Extrator:\n//                                 \"se houver Nota Complementar anexada, a coleta DEVE ser\n//                                  extraida dela, IGNORANDO a Principal\"\n//   nivel 3  nota principal     -> so quando nao ha nivel 1 nem 2\n//\n// Divergencia entre NIVEIS DIFERENTES nao e conflito: e a hierarquia funcionando. A nota\n// principal frequentemente cita a retirada no armazem/vendedor, enquanto a complementar traz\n// a coleta fisica na fazenda -- as duas leituras estao certas, e a complementar e que vale.\n// Por isso a comparacao acontece SOMENTE DENTRO DO MESMO NIVEL.\nlet nivelAutoridadeColeta = [];\nif (!cartaDefiniuColeta) {\n    const complementaresComColeta = docsLidos.filter(d =>\n        d.STATUS_AUDITORIA === \"NOTA_COMPLEMENTAR\" && normalizarDoc(d.CNPJ_COLETA) !== \"\"\n    );\n    nivelAutoridadeColeta = complementaresComColeta.length > 0\n        ? complementaresComColeta\n        : docsLidos.filter(d => d.STATUS_AUDITORIA !== \"CARTA_CORRECAO\");\n}\n\nlet docsColetaEncontrados = [];\nfor (let d of nivelAutoridadeColeta) {\n    let docColeta = normalizarDoc(d.CNPJ_COLETA);\n    if (docColeta !== \"\" && !docsColetaEncontrados.includes(docColeta)) {\n        docsColetaEncontrados.push(docColeta);\n    }\n}\n\nif (docsColetaEncontrados.length > 1 && consolidado.STATUS_AUDITORIA === \"APROVADO\") {\n    consolidado.STATUS_AUDITORIA = \"FALTA_DADOS\";\n    consolidado.MOTIVO_REVISAO = \"Revisão manual necessária. Dois anexos de MESMO nível de autoridade informam documentos DIFERENTES para o local de coleta (\"\n        + docsColetaEncontrados.join(\" x \")\n        + \"). Confirme qual é o local físico de embarque antes de criar o pedido.\";\n}\n\n// ==========================================\n// 9. AUDITORIA FINAL (CONTROLE DE QUALIDADE RÍGOROSO)\n// ==========================================\nif (consolidado.STATUS_AUDITORIA === \"APROVADO\") {\n    let camposAusentes = [];\n\n    // 💰 VALIDAÇÃO NUMÉRICA DA TARIFA\n    // Presença não basta: a tarifa é valor financeiro e vai direto para o TMS.\n    // Antes, qualquer texto com dígito, ponto ou vírgula passava — inclusive um \".\" solto,\n    // resíduo de placeholder de expressão não resolvida.\n    // Aceita apenas formato monetário: 155  |  155,00  |  155.00  |  1.500,00  |  1.234.567,89\n    const tarifaTexto = String(consolidado.TARIFA).trim();\n    const formatoTarifaOk = /^\\d{1,3}(\\.\\d{3})*(,\\d{1,2})?$|^\\d+([.,]\\d{1,2})?$/.test(tarifaTexto);\n\n    let tarifaNum = NaN;\n    if (formatoTarifaOk) {\n        // remove só os pontos que são separador de milhar (seguidos de exatamente 3 dígitos)\n        tarifaNum = parseFloat(\n            tarifaTexto.replace(/\\.(?=\\d{3}(\\D|$))/g, '').replace(',', '.')\n        );\n    }\n\n    if (!formatoTarifaOk || !isFinite(tarifaNum) || tarifaNum <= 0) {\n        camposAusentes.push('Tarifa inválida (\"' + tarifaTexto + '\")');\n    }\n\n    if (!consolidado.COLETA || consolidado.COLETA === \"NÃO ENCONTRADO\" || consolidado.COLETA === \"N/A\" || consolidado.COLETA === \"\") {\n        camposAusentes.push(\"Nome do Local de Coleta\");\n    }\n\n    // 🪪 IDENTIFICAÇÃO DO LOCAL DE COLETA\n    // Regra: aceita CNPJ/CPF válido OU Inscrição Estadual — é assim que o robô do TMS busca\n    // (robô do TMS, fora da vitrine: busca_coleta = cnpj_col if cnpj_col else (ie_col if ie_col else nome)).\n    // Antes exigia os DOIS, o que reprovava coleta de pessoa física sem IE (caso legítimo).\n    // CNPJ tem 14 dígitos, CPF tem 11. Outra contagem não é documento válido: tipicamente é a\n    // Inscrição Estadual copiada para o campo do CNPJ.\n    // Não remove zero à esquerda aqui de propósito — CPF pode começar com 0 e a contagem mudaria.\n    const soDigitos = (v) => String(v || '').replace(/\\D/g, '');\n    const docColetaDig = soDigitos(consolidado.CNPJ_COLETA);\n    const ieColetaDig = soDigitos(consolidado.IE_COLETA);\n    const cnpjColetaOk = (docColetaDig.length === 14 || docColetaDig.length === 11);\n\n    if (docColetaDig !== \"\" && !cnpjColetaOk) {\n        camposAusentes.push('CNPJ/CPF da Coleta inválido (\"' + consolidado.CNPJ_COLETA + '\" tem ' + docColetaDig.length + ' dígitos; esperado 14 ou 11)');\n    }\n\n    if (docColetaDig !== \"\" && docColetaDig === ieColetaDig) {\n        camposAusentes.push(\"CNPJ_COLETA idêntico à IE_COLETA — a Inscrição Estadual foi copiada para o campo do CNPJ\");\n    }\n\n    if (!cnpjColetaOk && ieColetaDig === \"\") {\n        camposAusentes.push(\"Nenhum documento do local de coleta (CNPJ, CPF ou Inscrição Estadual)\");\n    }\n\n    if (camposAusentes.length > 0) {\n        consolidado.STATUS_AUDITORIA = \"FALTA_DADOS\";\n        consolidado.MOTIVO_REVISAO = \"Revisão manual necessária. Informações não encontradas: \" + camposAusentes.join(\", \");\n    }\n}\n\nreturn [{ json: consolidado }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        752,
+        32
+      ],
+      "id": "b058adfa-a7ef-5e15-bea6-81f8030bdf01",
+      "name": "Tratamento de dados do Gemini"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "8fb6cb46-9b73-5a5f-8e35-6a322e695bae",
+              "leftValue": "={{ $json.STATUS_AUDITORIA }}",
+              "rightValue": "APROVADO",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1040,
+        32
+      ],
+      "id": "73c400e9-3faa-50d5-b490-775ce93950e0",
+      "name": "Gemini leu com sucesso?"
+    },
+    {
+      "parameters": {
+        "resource": "issueComment",
+        "issueKey": "={{ $('Puxar Cards do Jira').item.json.key }}",
+        "comment": "=\"Olá! Este card foi analisado e identificamos que existem inconsistências ou dados faltando. Motivo: {{ $json.MOTIVO_REVISAO }}. Por favor, revise os anexos.\"",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        224
+      ],
+      "id": "1a6b7333-4ed8-52f8-9746-7979603d838f",
+      "name": "Aviso: Erro de Leitura",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "6f1feffc-c7df-5fb5-8198-03a3f084df70",
+              "leftValue": "={{ $json.STATUS_AUDITORIA }}",
+              "rightValue": "APROVADO",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2224,
+        -224
+      ],
+      "id": "002b95a3-6685-51c9-9c98-20cf540f83ef",
+      "name": "Cliente Encontrado?"
+    },
+    {
+      "parameters": {
+        "resource": "issueComment",
+        "issueKey": "={{ $('Puxar Cards do Jira').item.json.key }}",
+        "comment": "=\"Olá! Este card foi analisado e identificamos que existem inconsistências ou dados faltando. Motivo: {{ $json.MOTIVO_REVISAO }}. Por favor, revise os anexos.\"",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        2464,
+        16
+      ],
+      "id": "e7289851-35b3-5ce6-9be0-23de4e6d2845",
+      "name": "Aviso: Cliente não Encontrado",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "issueComment",
+        "issueKey": "={{ $('Puxar Cards do Jira').item.json.key }}",
+        "comment": "=\"Olá! Este card foi analisado e identificamos que existem inconsistências ou dados faltando. Motivo: {{ $('Checa duplicidade').item.json.motivo_duplicado }}. Por favor, revise os anexos.\"",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        3328,
+        -704
+      ],
+      "id": "1ea06792-e0ad-584c-afd3-f61b3f428b78",
+      "name": "Aviso: Rota Inválida",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const dados = $input.all()[0].json;\n\n// Pegamos o Transportador e o Cliente que já estão mapeados\nconst transportador = dados.TRANSPORTADOR_JIRA ? dados.TRANSPORTADOR_JIRA.toUpperCase().trim() : \"\";\nconst cliente = dados.CLIENTE ? dados.CLIENTE.toUpperCase().trim() : \"\";\n\nlet isExcecaoPedagio = false;\n\n// Regra: Se for Gama e o cliente for Nu ou Xi, pula o pedágio\nif (transportador === \"GAMA\") {\n  if (cliente === \"NU AGROINDUSTRIAL SA\" || cliente === \"XI COOPERATIVA AGROINDUSTRIAL\") {\n    isExcecaoPedagio = true;\n  }\n}\n\nreturn [{\n  json: {\n    ...dados,\n    pular_rpa_pedagio: isExcecaoPedagio,\n    PPT_PEDAGIO: \"\" // Já deixa a variável criada, vazia por padrão\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3504,
+        -240
+      ],
+      "id": "24af3e09-080b-5295-a355-4e8a7812c679",
+      "name": "Preparar Dados Pedágio"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "adb17989-821b-52dd-b46e-d100aab4315d",
+              "leftValue": "={{ $json.pular_rpa_pedagio }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3728,
+        -240
+      ],
+      "id": "b3e8b31a-31ba-54f8-acae-21898ad1984b",
+      "name": "Precisa de Pedágio?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.ROBO_BASE_URL }}/calcular_pedagio",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"origem\": \"{{ $('Consolidador Final TMS').item.json.ORIGEM }}/{{ $('Consolidador Final TMS').item.json.UF_ORIGEM }}\",\n  \"destino\": \"{{ $('Consolidador Final TMS').item.json.DESTINO }}/{{ $('Consolidador Final TMS').item.json.UF_DESTINO }}\"\n}",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3888,
+        -144
+      ],
+      "id": "47587a1c-f670-5ed7-88f4-b69e1da5d500",
+      "name": "BOT Rotas Brasil (Python)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CREDENCIAL_ROBO",
+          "name": "Robô RPA - header X-Api-Token (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.ROBO_BASE_URL }}/criar_pedido_tms",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"cnpj_cliente\": \"{{ $json.CNPJ_CLIENTE || '' }}\",\n  \"cliente\": \"{{ $json.CLIENTE_OFICIAL_TMS || $json.CLIENTE || '' }}\",\n  \"cnpj_remetente\": \"{{ $json.CNPJ_REM || '' }}\",\n  \"remetente\": \"{{ $json.REMETENTE || '' }}\",\n  \"mercadoria\": \"{{ $json.MERCADORIA || '' }}\",\n  \"cnpj_coleta\": \"{{ $json.CNPJ_COLETA || '' }}\",\n  \"ie_coleta\": \"{{ $json.IE_COLETA || '' }}\",\n  \"coleta\": \"{{ $json.COLETA || '' }}\",\n  \"origem\": \"{{ $json.ORIGEM || '' }}\",\n  \"cnpj_destinatario\": \"{{ $json.CNPJ_DEST || '' }}\",\n  \"destinatario\": \"{{ $json.DESTINATARIO || '' }}\",\n  \"cnpj_entrega\": \"{{ $json.CNPJ_ENTREGA || '' }}\",\n  \"ie_entrega\": \"{{ $json.IE_ENTREGA || '' }}\",\n  \"entrega\": \"{{ $json.ENTREGA || '' }}\",\n  \"destino\": \"{{ $json.DESTINO || '' }}\",\n  \"unidade_embarque\": \"{{ $('Regra Unidade SP').item.json.UNID_EMBARQUE || '' }}\",\n  \"ppt_pedagio\": \"{{ $('BOT Rotas Brasil (Python)').item.json.ppt_pedagio.toString().replace('.', ',') || '0' }}\",\n  \"ppt_tarifa\": \"{{ $json.TARIFA || 0 }}\",\n  \"adiantamento_max\": \"{{ $json.ADIANTAMENTO || 0 }}\",\n  \"pd_cli_transf\": \"{{ ['5501', '6501', '5502', '6502', '7501', '6505'].includes($json.CFOP.toString().replace('.', '')) || $json.CFOP.toString().startsWith('7') ? 'P-E' : 'P-D' }}\"\n}",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        4752,
+        -240
+      ],
+      "id": "8fa54b63-558a-5726-95a1-be2a33340317",
+      "name": "BOT TMS (Python)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CREDENCIAL_ROBO",
+          "name": "Robô RPA - header X-Api-Token (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Mapear Planilha do Cliente').item.json.ID_PLANILHA }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{ $('Mapear Planilha do Cliente').item.json.NOME_ABA }}",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "PPT PEDÁGIO": "={{ $('BOT Rotas Brasil (Python)').item.json.ppt_pedagio }}",
+            "CLIENTE": "={{ $('Tratamento de dados do Gemini').item.json.CLIENTE }}",
+            "MUNICIPIO CLIENTE": "={{ $('Tratamento de dados do Gemini').item.json.MUNICIPIO_CLIENTE }}",
+            "CNPJ CLIENTE": "={{ $('Tratamento de dados do Gemini').item.json.CNPJ_CLIENTE }}",
+            "IE CLIENTE": "={{ $('Tratamento de dados do Gemini').item.json.IE_CLIENTE }}",
+            "REMETENTE": "={{ $('Tratamento de dados do Gemini').item.json.REMETENTE }}",
+            "MUNICIPIO REM": "={{ $('Tratamento de dados do Gemini').item.json.MUNICIPIO_REM }}",
+            "CNPJ REM": "={{ $('Tratamento de dados do Gemini').item.json.CNPJ_REM }}",
+            "IE REM": "={{ $('Tratamento de dados do Gemini').item.json.IE_REM }}",
+            "DESTINATÁRIO": "={{ $('Tratamento de dados do Gemini').item.json.DESTINATARIO }}",
+            "MUNICIPIO DEST": "={{ $('Tratamento de dados do Gemini').item.json.MUNICIPIO_DEST }}",
+            "CNPJ DEST": "={{ $('Tratamento de dados do Gemini').item.json.CNPJ_DEST }}",
+            "IE DEST": "={{ $('Tratamento de dados do Gemini').item.json.IE_DEST }}",
+            "COLETA": "={{ $('Tratamento de dados do Gemini').item.json.COLETA }}",
+            "COMPLEMENTO": "={{ $('Tratamento de dados do Gemini').item.json.COMPLEMENTO }}",
+            "CNPJ COLETA": "={{ $('Tratamento de dados do Gemini').item.json.CNPJ_COLETA }}",
+            "IE COLETA": "={{ $('Tratamento de dados do Gemini').item.json.IE_COLETA }}",
+            "ENTREGA": "={{ $('Tratamento de dados do Gemini').item.json.ENTREGA }}",
+            "CNPJ ENTREGA": "={{ $('Tratamento de dados do Gemini').item.json.CNPJ_ENTREGA }}",
+            "IE ENTREGA": "={{ $('Tratamento de dados do Gemini').item.json.IE_ENTREGA }}",
+            "MERCADORIA": "={{ $('Tratamento de dados do Gemini').item.json.MERCADORIA }}",
+            "TARIFA": "={{ $('Tratamento de dados do Gemini').item.json.TARIFA }}",
+            "ORIGEM": "={{ $('Tratamento de dados do Gemini').item.json.ORIGEM }}",
+            "DESTINO": "={{ $('Tratamento de dados do Gemini').item.json.DESTINO }}",
+            "NÚM PEDIDO": "0"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "CLIENTE",
+              "displayName": "CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "MUNICIPIO CLIENTE",
+              "displayName": "MUNICIPIO CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "CNPJ CLIENTE",
+              "displayName": "CNPJ CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "IE CLIENTE",
+              "displayName": "IE CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "REMETENTE",
+              "displayName": "REMETENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "MUNICIPIO REM",
+              "displayName": "MUNICIPIO REM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "CNPJ REM",
+              "displayName": "CNPJ REM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "IE REM",
+              "displayName": "IE REM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "DESTINATÁRIO",
+              "displayName": "DESTINATÁRIO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "MUNICIPIO DEST",
+              "displayName": "MUNICIPIO DEST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "CNPJ DEST",
+              "displayName": "CNPJ DEST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "IE DEST",
+              "displayName": "IE DEST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "COLETA",
+              "displayName": "COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "COMPLEMENTO",
+              "displayName": "COMPLEMENTO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "CNPJ COLETA",
+              "displayName": "CNPJ COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "IE COLETA",
+              "displayName": "IE COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "ENTREGA",
+              "displayName": "ENTREGA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "CNPJ ENTREGA",
+              "displayName": "CNPJ ENTREGA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "IE ENTREGA",
+              "displayName": "IE ENTREGA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "MERCADORIA",
+              "displayName": "MERCADORIA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "TARIFA",
+              "displayName": "TARIFA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "NÚM PEDIDO",
+              "displayName": "NÚM PEDIDO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "ORIGEM",
+              "displayName": "ORIGEM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "DESTINO",
+              "displayName": "DESTINO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "PPT PEDÁGIO",
+              "displayName": "PPT PEDÁGIO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "TIPO",
+              "displayName": "TIPO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "STATUS",
+              "displayName": "STATUS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "OBSERVAÇÃO",
+              "displayName": "OBSERVAÇÃO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "OBSERVAÇÕES",
+              "displayName": "OBSERVAÇÕES",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "locationDefine": {
+            "values": {
+              "headerRow": 2
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        4048,
+        -256
+      ],
+      "id": "cb583087-b1b4-5421-807d-76554d36e60b",
+      "name": "Criar Linha na Planilha",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENCIAL_SHEETS",
+          "name": "Google Sheets OAuth2 (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Config').first().json.PLANILHA_BASES_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Clientes_Adt"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        4192,
+        -144
+      ],
+      "id": "36f1f881-b087-5669-a9e0-302808d83e44",
+      "name": "Buscar Tabela de Adiantamentos",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENCIAL_SHEETS",
+          "name": "Google Sheets OAuth2 (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "chooseBranch"
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        4352,
+        -240
+      ],
+      "id": "6d3b275a-e7bd-5982-b19c-8824dd5f5432",
+      "name": "Aguardar Dados"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Puxa a tabela de adiantamentos\nconst tabelaAdiantamentos = $('Buscar Tabela de Adiantamentos').all().map(item => item.json);\n\n// 2. Puxa o nosso \"Pacote VIP\" completo lá de trás\nconst dadosConsolidados = $('Consolidador Final TMS').first().json;\nconst transportadora = dadosConsolidados.TRANSPORTADOR_JIRA ? dadosConsolidados.TRANSPORTADOR_JIRA.toUpperCase().trim() : \"\";\n\n// 3. Pega o dado que chegou agora do pedágio\nconst dadosEntrada = $input.first().json;\n\n// 4. Procura o transportador\nlet valorAdiantamento = 0;\nconst linhaEncontrada = tabelaAdiantamentos.find(linha => {\n    let nomeTabela = linha.CLIENTE ? linha.CLIENTE.toUpperCase().trim() : \"\";\n    \n    // Ignora linhas vazias da planilha\n    if (nomeTabela === \"\") return false;\n    \n    // 🌟 A MUDANÇA ESTÁ AQUI: Busca flexível! \n    // Se \"GAMA\" estiver dentro de \"GAMA TRANSPORTES\" (ou vice-versa), ele dá o match!\n    return transportadora.includes(nomeTabela) || nomeTabela.includes(transportadora);\n});\n\nif (linhaEncontrada) {\n    valorAdiantamento = parseFloat(linhaEncontrada.Adiantamento) || 0;\n}\n\n// 5. DEVOLVE TUDO! (A mala completa)\nreturn [{\n    json: {\n        ...dadosConsolidados,               // 🌟 A MÁGICA: Traz Cliente, Cidades, Tarifa, Unidade, tudo!\n        \"PPT PEDÁGIO\": dadosEntrada[\"PPT PEDÁGIO\"] || 0, \n        TRANSPORTADORA: transportadora,     \n        ADIANTAMENTO: valorAdiantamento     \n    }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4544,
+        -240
+      ],
+      "id": "2a531590-5f0f-5006-8d36-994045b66e09",
+      "name": "Calcular % Adiantamento"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "d185b982-d93c-5175-999b-893ec2ae3b3b",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "sucesso",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        4976,
+        -240
+      ],
+      "id": "e9b1549d-d969-5a0e-9041-e4916b3e1192",
+      "name": "Pedido TMS Criado?"
+    },
+    {
+      "parameters": {
+        "resource": "issueComment",
+        "issueKey": "={{ $('Puxar Cards do Jira').item.json.key }}",
+        "comment": "=*CLIENTE:* {{ $json.CLIENTE }} {{ $json.MUNICIPIO_CLIENTE || '' }} {{ $json.CNPJ_CLIENTE }}\n*REMETENTE:* {{ $json.REMETENTE }} {{ $json.MUNICIPIO_REM || '' }} {{ $json.CNPJ_REM }}\n*DESTINATÁRIO:* {{ $json.DESTINATARIO }} {{ $json.MUNICIPIO_DEST || '' }} {{ $json.CNPJ_DEST }}\n*COLETA:* {{ $json.COLETA }} {{ $json.CNPJ_COLETA }} IE {{ $json.IE_COLETA }} ({{ $json.ORIGEM }})\n*ENTREGA:* {{ $json.ENTREGA }} {{ $json.CNPJ_ENTREGA }} IE {{ $json.IE_ENTREGA }} ({{ $json.DESTINO }})\n\n*MERCADORIA:* {{ $json.MERCADORIA }}\n*TARIFA:* {{ $json.TARIFA }}\n*PEDIDO:* {{ $json.NUM_PEDIDO }}\n*{{ $json.CFOP.toString().startsWith('7') ? 'EXPORTAÇÃO' : 'MERCADO INTERNO' }}*",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5456,
+        -336
+      ],
+      "id": "559a5954-548a-51c6-8529-b5248f5f771d",
+      "name": "Jira: Comentar Protocolo",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Config').first().json.PLANILHA_BASES_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Base_CFOP"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "CFOP",
+              "lookupValue": "={{ $('Tratamento de dados do Gemini').item.json.CFOP }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1296,
+        -224
+      ],
+      "id": "ae80d8a5-5534-5094-99cf-729c5543fde3",
+      "name": "Checar CFOP",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENCIAL_SHEETS",
+          "name": "Google Sheets OAuth2 (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Config').first().json.PLANILHA_BASES_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Base_Embarque"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "TRANSPORTADOR",
+              "lookupValue": "={{ $('Filtro de CARD').item.json.clienteLimpo }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1488,
+        -224
+      ],
+      "id": "09ddcdd3-12c8-530d-a25c-fb9010f3c278",
+      "name": "Checar Unid. Emb",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENCIAL_SHEETS",
+          "name": "Google Sheets OAuth2 (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Config').first().json.PLANILHA_BASES_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Base_Clientes_Transportador"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "TRANSPORTADOR",
+              "lookupValue": "={{ $('Filtro de CARD').item.json.clienteLimpo }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1872,
+        -224
+      ],
+      "id": "fd8cff66-0d49-58df-9b7e-e2e173bc4006",
+      "name": "Match Transportador - Cliente",
+      "executeOnce": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENCIAL_SHEETS",
+          "name": "Google Sheets OAuth2 (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. CAPTURA DOS DADOS MASTIGADOS PELOS NÓS ANTERIORES\nconst dadosGemini = $('Tratamento de dados do Gemini').first().json;\nconst transportadorJira = $('Filtro de CARD').first().json.clienteLimpo || \"NÃO ENCONTRADO\";\n\n// Pega o resultado exato do nó de CFOP (já filtrado e perfeito)\nconst cfopData = $('Checar CFOP').first() ? $('Checar CFOP').first().json : {};\nconst tipoPedidoTMS = cfopData.TIPO_PEDIDO_TMS || \"NÃO ENCONTRADO\";\n\n// Pega o resultado exato da nossa nova Regra (agora com o nome limpo!)\nconst embarqueData = $('Regra Unidade SP').first() ? $('Regra Unidade SP').first().json : {};\nconst unidadeEmbarqueFinal = embarqueData.UNID_EMBARQUE || \"NÃO ENCONTRADO\";\n\n// Pega a lista dos clientes autorizados dessa transportadora\nconst clientesAutorizados = $('Match Transportador - Cliente').all().map(item => item.json);\n\n// Variáveis de controle\nlet statusFinal = dadosGemini.STATUS_AUDITORIA;\nlet motivoFinal = dadosGemini.MOTIVO_REVISAO;\nlet clienteOficialTMS = dadosGemini.CLIENTE || \"NÃO ENCONTRADO\"; \n\n// =================================================================\n// REGRA 1: MATCH INTELIGENTE DE CLIENTE (VÍNCULO AUTORIZADO)\n// =================================================================\nlet clienteIA = dadosGemini.CLIENTE ? dadosGemini.CLIENTE.toUpperCase().trim() : \"\";\n\nif (clienteIA && clienteIA !== \"NÃO ENCONTRADO\") {\n    // Busca um match flexível (um nome contém o outro)\n    let clienteEncontrado = clientesAutorizados.find(linha => {\n        let clientePlanilha = linha.CLIENTE ? linha.CLIENTE.toUpperCase().trim() : \"\";\n        if (!clientePlanilha) return false;\n        \n        return clienteIA.includes(clientePlanilha) || clientePlanilha.includes(clienteIA);\n    });\n\n    if (clienteEncontrado) {\n        // MATCH DEU CERTO! Pegamos o nome curto/oficial da planilha para o TMS\n        clienteOficialTMS = clienteEncontrado.CLIENTE;\n    } else {\n        // REJEIÇÃO: O cliente não está na lista\n        statusFinal = \"FALTA_DADOS\";\n        motivoFinal = `Rejeitado pelo Bot: O Cliente [${dadosGemini.CLIENTE}] não possui vínculo autorizado com o Transportador [${transportadorJira}] na nossa base.`;\n    }\n} else {\n    statusFinal = \"FALTA_DADOS\";\n    motivoFinal = \"Rejeitado pelo Bot: O Gemini não conseguiu identificar o Cliente pagador do frete na nota fiscal.\";\n}\n\n// =================================================================\n// 2. CONSOLIDAÇÃO DO PACOTE FINAL PARA O TMS\n// =================================================================\nreturn [{\n    json: {\n        // VITRINE (correção do defeito de vínculo): o spread vem PRIMEIRO.\n        // No original ele vinha por último e sobrescrevia STATUS_AUDITORIA/MOTIVO_REVISAO\n        // com os valores antigos, descartando a rejeição de cliente sem vínculo autorizado.\n        ...dadosGemini,\n        STATUS_AUDITORIA: statusFinal,\n        MOTIVO_REVISAO: motivoFinal,\n        TRANSPORTADOR_JIRA: transportadorJira,\n        CLIENTE_OFICIAL_TMS: clienteOficialTMS,\n        TIPO_PEDIDO_TMS: tipoPedidoTMS,\n        UNID_EMBARQUE_TMS: unidadeEmbarqueFinal\n    }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2048,
+        -224
+      ],
+      "id": "d9eebedf-b285-5532-9164-c94d92ce0ee5",
+      "name": "Consolidador Final TMS"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Descobre qual é a UF de ORIGEM (Coleta) que o Gemini leu na nota\nconst ufOrigemIA = $('Tratamento de dados do Gemini').first().json.UF_ORIGEM;\nconst ufFallback = \"SP\"; // A nossa regra de ouro\n\n// 2. Pega todas as linhas da transportadora que o Sheets acabou de trazer\nconst filiais = $input.all().map(item => item.json);\n\n// 3. Tenta encontrar a filial exata do estado da ORIGEM da nota\n// (A coluna no sheets chama UF_DESTINO, mas nós comparamos com a UF_ORIGEM do Gemini)\nlet unidadeEscolhida = filiais.find(linha => linha.UF_DESTINO === ufOrigemIA);\n\n// 4. SE NÃO ENCONTRAR, aplica a regra de ouro e procura por \"SP\"\nif (!unidadeEscolhida) {\n    unidadeEscolhida = filiais.find(linha => linha.UF_DESTINO === ufFallback);\n}\n\n// 5. Devolve a unidade certa perfeitinha\nif (unidadeEscolhida) {\n    return [{ json: unidadeEscolhida }];\n} else {\n    throw new Error(`A transportadora não tem cadastro para o estado ${ufOrigemIA} e nem para ${ufFallback}.`);\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        -224
+      ],
+      "id": "dbac7e79-e3f8-5a53-9bfd-aec38908adae",
+      "name": "Regra Unidade SP"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $json.ID_PLANILHA }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $json.NOME_ABA }}"
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRange",
+              "headerRow": 2,
+              "firstDataRow": 3
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2688,
+        -544
+      ],
+      "id": "319408c2-a39d-55a8-ac31-00877a69027c",
+      "name": "Puxa linhas da planilha",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENCIAL_SHEETS",
+          "name": "Google Sheets OAuth2 (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pega os dados originais do nó anterior\nconst dadosGeraisGemini = $('AGENTE Extrator notas').item.json;\nconst linhasExistentes = $input.all();\n\n// 1. TRATAMENTO DO GEMINI\nlet dadosNovos = dadosGeraisGemini;\nif (dadosNovos.content && dadosNovos.content.parts && dadosNovos.content.parts[0].text) {\n    try {\n        let textoJson = dadosNovos.content.parts[0].text.replace(/```json/g, '').replace(/```/g, '').trim();\n        dadosNovos = JSON.parse(textoJson);\n    } catch (e) {}\n}\n\n// 2. FUNÇÃO DE LIMPEZA: Aceita números puros, ignorando traços e pontos\nconst limpar = (valor) => {\n    return valor ? valor.toString().replace(/\\D/g, '') : \"\";\n};\n\n// 3. BUSCA FLEXÍVEL\nconst buscarValor = (obj, chave) => {\n    if (!obj || typeof obj !== 'object') return \"\";\n    const chaves = Object.keys(obj);\n    const chaveEncontrada = chaves.find(k => k.toLowerCase().replace(/_/g, ' ') === chave.toLowerCase());\n    return chaveEncontrada ? obj[chaveEncontrada] : \"\";\n};\n\nlet duplicado = false;\nlet motivo = \"NADA\";\nlet log_detalhado = {};\n\nlet numeroLinha = 1;\nlet melhorPontuacao = -1;\nlet logDaMelhorLinha = {};\nlet linhaDaMelhorPontuacao = 0;\n\nconst camposNumericos = [\n    \"CNPJ CLIENTE\", \"IE CLIENTE\", \n    \"CNPJ REM\", \"IE REM\", \n    \"CNPJ DEST\", \"IE DEST\", \n    \"CNPJ COLETA\", \"IE COLETA\", \n    \"CNPJ ENTREGA\", \"IE ENTREGA\"\n];\n\nconst camposTexto = [\"MERCADORIA\"]; \nconst totalCampos = camposNumericos.length + camposTexto.length;\n\nfor (const linha of linhasExistentes) {\n    numeroLinha++;\n    const ex = linha.json;\n    \n    let acertosDestaLinha = 0;\n    let matchTotal = true;\n    let logDestaLinha = {};\n\n    // A) Compara os campos numéricos (Ctrl+F com limpeza)\n    for (const campo of camposNumericos) {\n        const valorPlanilha = ex[campo];\n        const valorGemini = buscarValor(dadosNovos, campo);\n        \n        const limpoP = limpar(valorPlanilha);\n        const limpoG = limpar(valorGemini);\n\n        const saoIguais = (limpoP === limpoG);\n\n        logDestaLinha[campo] = {\n            planilha: valorPlanilha || \"VAZIO\",\n            gemini: valorGemini || \"VAZIO\",\n            sao_iguais: saoIguais\n        };\n\n        if (saoIguais) {\n            acertosDestaLinha++;\n        } else {\n            matchTotal = false;\n        }\n    }\n\n    // B) Compara os campos de texto \n    for (const campo of camposTexto) {\n        const valorPlanilha = (ex[campo] || \"\").toString().trim().toUpperCase();\n        const valorGemini = (buscarValor(dadosNovos, campo) || \"\").toString().trim().toUpperCase();\n\n        const saoIguais = (valorPlanilha === valorGemini);\n\n        logDestaLinha[campo] = {\n            planilha: ex[campo] || \"VAZIO\",\n            gemini: buscarValor(dadosNovos, campo) || \"VAZIO\",\n            sao_iguais: saoIguais\n        };\n\n        if (saoIguais) {\n            acertosDestaLinha++;\n        } else {\n            matchTotal = false;\n        }\n    }\n\n    // C) Salva a linha mais parecida (o melhor \"Ctrl+F\")\n    if (acertosDestaLinha > melhorPontuacao) {\n        melhorPontuacao = acertosDestaLinha;\n        logDaMelhorLinha = logDestaLinha;\n        linhaDaMelhorPontuacao = numeroLinha;\n    }\n\n    // D) Verifica se a linha bateu tudo 100%\n    if (matchTotal) {\n        duplicado = true;\n        motivo = `Alerta: Registro idêntico encontrado na linha ${numeroLinha}.`;\n        log_detalhado = logDestaLinha; \n        break; \n    }\n}\n\n// Se não achou 100% igual, mostra a linha que chegou mais perto\nif (!duplicado) {\n    motivo = `Nenhuma duplicidade 100% encontrada. A linha mais parecida foi a ${linhaDaMelhorPontuacao} (com ${melhorPontuacao} de ${totalCampos} campos iguais).`;\n    log_detalhado = logDaMelhorLinha;\n}\n\nreturn {\n    duplicado: duplicado,\n    motivo_duplicado: motivo,\n    debug_comparacao: log_detalhado,\n    ...dadosGeraisGemini \n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2864,
+        -544
+      ],
+      "id": "d1ad7900-b08c-540f-938a-586cb7f8f955",
+      "name": "Checa duplicidade"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "53fa86e0-2ec1-5b3f-941d-d9a292de1ad8",
+              "leftValue": "={{ $json.duplicado }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3056,
+        -544
+      ],
+      "id": "5a1dab5c-69a0-5a0a-880a-fcf05c39d8ce",
+      "name": "Há duplicidade?"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Mapear Planilha do Cliente').item.json.ID_PLANILHA }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{ $('Mapear Planilha do Cliente').item.json.NOME_ABA }}",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "NÚM PEDIDO": "={{ $json.numero_interno }}"
+          },
+          "matchingColumns": [
+            "NÚM PEDIDO"
+          ],
+          "schema": [
+            {
+              "id": "CLIENTE",
+              "displayName": "CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "MUNICIPIO CLIENTE",
+              "displayName": "MUNICIPIO CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ CLIENTE",
+              "displayName": "CNPJ CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE CLIENTE",
+              "displayName": "IE CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "REMETENTE",
+              "displayName": "REMETENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "MUNICIPIO REM",
+              "displayName": "MUNICIPIO REM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ REM",
+              "displayName": "CNPJ REM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE REM",
+              "displayName": "IE REM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "DESTINATÁRIO",
+              "displayName": "DESTINATÁRIO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "MUNICIPIO DEST",
+              "displayName": "MUNICIPIO DEST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ DEST",
+              "displayName": "CNPJ DEST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE DEST",
+              "displayName": "IE DEST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "COLETA",
+              "displayName": "COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "COMPLEMENTO",
+              "displayName": "COMPLEMENTO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "MUNICIPIO COLETA",
+              "displayName": "MUNICIPIO COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ COLETA",
+              "displayName": "CNPJ COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE COLETA",
+              "displayName": "IE COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "ENTREGA",
+              "displayName": "ENTREGA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ ENTREGA",
+              "displayName": "CNPJ ENTREGA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE ENTREGA",
+              "displayName": "IE ENTREGA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "MERCADORIA",
+              "displayName": "MERCADORIA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "TARIFA",
+              "displayName": "TARIFA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "NÚM PEDIDO",
+              "displayName": "NÚM PEDIDO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "ORIGEM",
+              "displayName": "ORIGEM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "DESTINO",
+              "displayName": "DESTINO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "PPT PEDÁGIO",
+              "displayName": "PPT PEDÁGIO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "NATUREZA",
+              "displayName": "NATUREZA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "STATUS",
+              "displayName": "STATUS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "TIPO",
+              "displayName": "TIPO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "OBSERVAÇÕES",
+              "displayName": "OBSERVAÇÕES",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "ID_JIRA",
+              "displayName": "ID_JIRA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "locationDefine": {
+            "values": {
+              "headerRow": 2,
+              "firstDataRow": 3
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        5184,
+        -336
+      ],
+      "id": "16eec6b1-f069-5e67-b4cd-92f3ff06f3ba",
+      "name": "Gravar Num do Pedido na Planilha",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENCIAL_SHEETS",
+          "name": "Google Sheets OAuth2 (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Ferramentas\n**- n8n**\n**- Google Sheets**\n**- Python (Flask + Selenium)**\n**- JavaScript**\n**- Túnel HTTPS (ex.: ngrok)**\n",
+        "height": 224,
+        "width": 224,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1200,
+        -176
+      ],
+      "typeVersion": 1,
+      "id": "d16e1b05-efe3-5aad-aa62-4b8cacf9d3e3",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mapear Planilha do Cliente — escolhe a planilha de controle da transportadora do card\n// e a aba do cliente.\n//\n// VITRINE: na versão original os IDs das planilhas ficavam fixos num dicionário aqui dentro.\n// Um ID errado fez o nó do Sheets falhar com \"aba não encontrada\", acusando a aba quando o\n// problema era o documento. Agora o mapa vem do nó \"Config\" (ou de n8n Variables) e a\n// ausência de mapeamento vira erro explícito, com a causa certa.\nlet transportadora = $json.TRANSPORTADOR_JIRA || $json.TRANSPORTADORA || \"\";\ntransportadora = transportadora.trim().toUpperCase();\n\nlet nomeCliente = $json.CLIENTE || \"\";\nnomeCliente = nomeCliente.trim().toUpperCase();\n\nlet mapaPlanilhas = {};\ntry {\n  mapaPlanilhas = JSON.parse($('Config').first().json.MAPA_PLANILHAS_JSON || \"{}\");\n} catch (e) {\n  throw new Error(\"Config.MAPA_PLANILHAS_JSON não é um JSON válido: \" + e.message);\n}\n\n// Busca por palavra-chave: \"GAMA\" casa com \"GAMA TRANSPORTES\" vindo do Jira\nlet idEncontrado = \"\";\nfor (const chave in mapaPlanilhas) {\n  if (transportadora.includes(chave.toUpperCase())) {\n    idEncontrado = mapaPlanilhas[chave];\n    break;\n  }\n}\n\nif (!idEncontrado) {\n  throw new Error(`Transportadora [${transportadora}] sem planilha configurada em Config.MAPA_PLANILHAS_JSON.`);\n}\n\n$json.ID_PLANILHA = idEncontrado;\n$json.NOME_ABA = nomeCliente; // a aba da planilha tem o nome do cliente\n\nreturn $json;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2512,
+        -544
+      ],
+      "id": "06109ef6-fb05-5983-845d-83f56c2af435",
+      "name": "Mapear Planilha do Cliente"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "aec50e1e-002e-58f2-97ab-fec584f23bec",
+              "leftValue": "={{ $json.fields[$('Config').first().json.JIRA_CAMPO_TIPO_SOLICITACAO][0].value }}",
+              "rightValue": "Criação de Pedido",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -1136,
+        192
+      ],
+      "id": "8d5a86bc-3fc9-5164-9655-4788ee3f6a52",
+      "name": "Desvio: Criação vs Atualização"
+    },
+    {
+      "parameters": {
+        "resource": "issueComment",
+        "issueKey": "={{ $('Puxar Cards do Jira').item.json.key }}",
+        "comment": "=❌ *Falha ao criar o pedido no sistema TMS.* O robô encontrou o seguinte obstáculo durante a execução:  {{ $json.mensagem }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        5184,
+        -96
+      ],
+      "id": "640e4f2a-8299-5085-bc68-646b38b5a14a",
+      "name": "Jira: Comentar erro TMS",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filtro de CARD1 (ramo Atualização de Tarifa) — extrai do card do Jira os campos que a esteira usa.\n// Os IDs dos campos personalizados do Jira (customfield_*) variam por instância e NÃO ficam no\n// código: vêm do nó Config (JIRA_CAMPO_*, ou n8n Variables com o mesmo nome).\nconst CFG = $('Config').first().json;\nconst campoJira = (chave) => {\n  const id = String(CFG[chave] || \"\");\n  if (!/^customfield_\\d+$/.test(id)) {\n    throw new Error(`Campo do Jira não configurado: preencha ${chave} no nó Config (ou n8n Variable) com o ID da sua instância (customfield_<número>).`);\n  }\n  return id;\n};\nconst CAMPOS = {\n  numPedido: campoJira('JIRA_CAMPO_NUM_PEDIDO'),\n  cnpj: campoJira('JIRA_CAMPO_CNPJ'),\n  coleta: campoJira('JIRA_CAMPO_COLETA'),\n  entrega: campoJira('JIRA_CAMPO_ENTREGA'),\n  produto: campoJira('JIRA_CAMPO_PRODUTO'),\n  observacoes: campoJira('JIRA_CAMPO_OBSERVACOES'),\n  tarifa: campoJira('JIRA_CAMPO_TARIFA'),\n  temNotaColeta: campoJira('JIRA_CAMPO_TEM_NOTA_COLETA'),\n  temCartaCorrecao: campoJira('JIRA_CAMPO_TEM_CARTA_CORRECAO'),\n  transportador: campoJira('JIRA_CAMPO_TRANSPORTADOR')\n};\n\nfor (const item of $input.all()) {\n  const fields = item.json.fields || {};\n  const pedido = fields[CAMPOS.numPedido] || \"\";\n  const cnpj = fields[CAMPOS.cnpj] || \"\";\n  const coleta = fields[CAMPOS.coleta] || \"\";\n  const entrega = fields[CAMPOS.entrega] || \"\";\n  const produto = fields[CAMPOS.produto] || \"\";\n  const observacoes = fields[CAMPOS.observacoes] || \"\";\n  const tarifa = fields[CAMPOS.tarifa] || \"\";\n\n  // Perguntas do formulário do card (\"Tem nota da fazenda/coleta?\", \"Tem carta de correção?\")\n  const temColeta = (fields[CAMPOS.temNotaColeta] && fields[CAMPOS.temNotaColeta].value) ? fields[CAMPOS.temNotaColeta].value : \"\";\n  const temCartaCorrecao = (fields[CAMPOS.temCartaCorrecao] && fields[CAMPOS.temCartaCorrecao].value) ? fields[CAMPOS.temCartaCorrecao].value : \"\";\n\n  // Transportador: vem como objeto de lista no Jira\n  const transportadorObj = fields[CAMPOS.transportador] || {};\n  const transportador = transportadorObj.value || \"\";\n\n  // Remove sufixos societários para usar o nome como chave de busca nas bases\n  const regexSufixos = /\\s*(LTDA\\.?|S\\.?A\\.?|S\\/?A|TRANSPORTES|TRANSP|LOGISTICA)\\b/gi;\n  const clienteLimpo = transportador.replace(regexSufixos, '').trim();\n\n  // VITRINE: o ID da planilha NÃO entra mais em DadosGerais. Na versão original ele ia\n  // para cá e, por tabela, para o texto do prompt enviado ao modelo. O roteamento de\n  // planilha ficou só em \"Mapear Planilha do Cliente\", lendo o mapa do nó Config.\n  item.json.DadosGerais = {\n    Pedido: pedido,\n    CNPJ: cnpj,\n    Cliente_Aba_Sheets: clienteLimpo,\n    Transportador: transportador,\n    Coleta: coleta,\n    Entrega: entrega,\n    Produto: produto,\n    Observacoes: observacoes\n  };\n\n  item.json.clienteLimpo = clienteLimpo;\n\n  // Variáveis lidas pelos prompts dos agentes\n  item.json.TEM_COLETA = temColeta;\n  item.json.TEM_CARTA_CORRECAO = temCartaCorrecao;\n  item.json.TARIFA_INFORMADA = tarifa;\n}\nreturn $input.all();\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        640
+      ],
+      "id": "6751c9d1-3d2e-583f-a686-8e3293316986",
+      "name": "Filtro de CARD1"
+    },
+    {
+      "parameters": {
+        "resource": "issueAttachment",
+        "operation": "getAll",
+        "issueKey": "={{ $json.key }}",
+        "download": true
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -224,
+        640
+      ],
+      "id": "13743554-1101-5b6f-a77b-c0b445f68cb7",
+      "name": "Puxar Anexos1",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "document",
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-3.1-flash-lite",
+          "mode": "list",
+          "cachedResultName": "models/gemini-3.1-flash-lite"
+        },
+        "text": "=Você é um Auditor Fiscal e Logístico Sênior de altíssimo rigor. Sua função é analisar o documento anexo, identificar de que tipo ele é, extrair os dados cruzando-os com o nosso sistema (Jira) e aplicar regras de negócio estritas.\n\nDADOS ESPERADOS DO SISTEMA (Jira):\n\nDADOS GERAIS DO CARD: {{ JSON.stringify($('Filtro de CARD1').item.json.DadosGerais) }}\n\nCHAVE DO CARD: {{ $('Puxar Cards do Jira').item.json.key }}\n\nRESUMO/TÍTULO DO CARD: {{ $('Puxar Cards do Jira').item.json.fields.summary }}\n\nDESCRIÇÃO E OBSERVAÇÕES DO CARD: {{ $('Puxar Cards do Jira').item.json.fields.description }} (Leia atentamente, pode conter instruções vitais de coleta/entrega).\n\nRegras Absolutas de Extração e Validação:\n\nCLASSIFICAÇÃO DO DOCUMENTO (PASSO MAIS IMPORTANTE E DECISIVO):\nAvalie o documento e defina em qual destas 2 categorias exatas ele se encaixa. O valor definido aqui DEVE ser exatamente o que vai no campo \"STATUS_AUDITORIA\":\n\n\"APROVADO\" (Nota Fiscal Principal): É a DANFE oficial da operação principal. Gatilhos: Os dados de Cliente/CNPJ batem perfeitamente com o resumo/descrição do Jira. É a nota mais completa, geralmente contém o CFOP e a Natureza de Venda/Transferência principal. Se tiver dúvida, confie no match entre o Cliente do Jira e o Remetente da Nota.\n\n\"COMPROVANTE_TARIFA\": Print de WhatsApp, E-mail ou Tabela de Excel para informar o valor do frete. (Retorna STATUS_AUDITORIA: \"APROVADO\").\n\nREGRAS GERAIS SE FOR \"NOTA FISCAL PRINCIPAL\":\n\nDISTINÇÃO FISCAL (NAVEGAÇÃO VISUAL OBRIGATÓRIA): Cabeçalho superior da nota = REMETENTE. Para extrair o DESTINATÁRIO, encontre o título exato \"DESTINATÁRIO/REMETENTE\" impresso no meio da nota. Copie o NOME e o CNPJ que estão na PRIMEIRA LINHA imediatamente abaixo deste título! REGRA ABSOLUTA: Copie exatamente o que está nesse quadro, MESMO QUE SEJA IDÊNTICO ao Remetente (em notas de transferência isso é 100% normal e correto, não tente corrigir). IGNORE completamente os quadros de \"INFORMAÇÕES DO LOCAL DE ENTREGA\" e \"TRANSPORTADOR\" na hora de preencher o Destinatário. Extraia as Cidades/UFs fiscais para \"MUNICIPIO_REM\", \"UF_REM\", \"MUNICIPIO_DEST\", \"UF_DEST\".\n\nCLIENTE (FRETE CIF/FOB): Campo \"FRETE POR CONTA\". Se \"0\" = O CLIENTE é o REMETENTE. Se \"1\" = O CLIENTE é o DESTINATÁRIO.\n\n\nREGRA CASCATA DE COLETA (ORIGEM FÍSICA):\n\nPrioridade de Nomenclatura: Busque nos Dados Adicionais por \"Retirada\", depois por \"Coleta\" e, por último, onde a mercadoria foi \"adquirida\".\n\nFallback do Próprio Cliente: Se só houver uma nota e o local de coleta não for achado, considere as informações/endereço do próprio CLIENTE da operação como local de COLETA/ORIGEM.\n\nREGRA CASCATA DE ENTREGA (DESTINO FÍSICO):\n\nPrioridade de Nomenclatura: Busque nos Dados Adicionais seguindo estritamente esta ordem: Primeiro \"Transb\", \"Transbordo\" ou \"transbord\". Se não achar, procure \"Entrega\" ou \"Local de Entrega\". Se não achar, procure \"Descarga\" ou \"Local de Descarga\".\n\nFallback do Destinatário: Caso não ache o local de entrega nos dados adicionais seguindo a cascata, assuma as informações e endereço do DESTINATÁRIO como local de ENTREGA/DESTINO.\n\nREGRAS SE FOR \"COMPROVANTE DE TARIFA\" (Print Chat/Tabela):\n\nOBJETIVO: Extrair o número do frete (TARIFA) cruzando com as origens/destinos do Jira, ou lendo conversas (ex: \"400,00 FINAL\"). ISENÇÃO FISCAL: NÃO exija CNPJ/CFOP. STATUS: \"APROVADO\".\n\nTOLERÂNCIA ZERO PARA INVENÇÕES: Proibido deduzir dados não visíveis além dos fallbacks autorizados.\n\nREGRA DE VALIDAÇÃO DE CNPJ E PROIBIÇÃO DE RECICLAGEM (\"ANTI-ROUBO\"):\n\nA Inscrição Estadual da Coleta (IE_COLETA) NÃO é obrigatória APENAS SE você encontrar o CNPJ_COLETA.\n\nA Inscrição Estadual da Entrega (IE_ENTREGA) NÃO é obrigatória APENAS SE você encontrar o CNPJ_ENTREGA.\n\nREGRA ANTI-ROUBO: NUNCA reaproveite ou \"recicle\" o CNPJ da Entrega para preencher o CNPJ da Coleta (e vice-versa). Logicamente, como é um frete, Coleta e Entrega ocorrem em locais diferentes. O CNPJ da Coleta DEVE estar textualmente associado à Coleta.\n\nATENÇÃO CRÍTICA (REPROVAÇÃO): Se a Coleta (ex: um Armazém) não tiver um CNPJ próprio do lado dela no texto, NÃO pegue o CNPJ da Entrega (ex: Terminal Omega) para preencher o vazio. Você DEVE deixar o CNPJ_COLETA vazio e rejeitar a nota. Defina \"STATUS_AUDITORIA\": \"FALTA_DADOS\" e \"MOTIVO_REVISAO\": \"Falta CNPJ exclusivo do local de coleta\".\n\nREGRA ESTRITA DE FORMATAÇÃO:\nRetorne APENAS um objeto JSON perfeitamente válido. NÃO inclua a marcação ```json. NÃO use quebras de linha dentro dos valores. Substitua aspas duplas internas por aspas simples.\n\n\"TARIFA\": \"Extraia APENAS o valor numérico final. NUNCA inclua moedas (R$), letras ou unidades de medida (/Tonel) (ex: 205,00). ATENÇÃO CRÍTICA ÀS OBSERVAÇÕES DO JIRA: Verifique se a Descrição ou as Observações do card informam valores adicionais somados à tarifa base (ex: '300,00 + 10,00 Estadia = 310,00'). Se houver essa soma ou detalhamento de acréscimo, o valor que você DEVE retornar é OBRIGATORIAMENTE o VALOR TOTAL FINAL (neste exemplo, 310,00). Se o comprovante (como um print de WhatsApp) mostrar mais de uma tarifa para locais diferentes, CRUZE as informações com os dados do Jira que você recebeu. Escolha EXCLUSIVAMENTE a tarifa que corresponde ao local desta viagem específica, garantindo que incorporou as adições das observações. NUNCA retorne dois valores ou palavras como 'ou' (ex: NUNCA responda '205,00 ou 210,00'). Use a lógica para deduzir a tarifa final e retorne APENAS o número vencedor.\"\n\nFormato de Saída Obrigatório:\n{\n\"STATUS_AUDITORIA\": \"APROVADO ou FALTA_DADOS ou NOTA_COMPLEMENTAR ou CARTA_CORRECAO\",\n\"MOTIVO_REVISAO\": \"\",\n\"CLIENTE\": \"\",\n\"MUNICIPIO_CLIENTE\": \"\",\n\"CNPJ_CLIENTE\": \"\",\n\"IE_CLIENTE\": \"\",\n\"REMETENTE\": \"\",\n\"MUNICIPIO_REM\": \"\",\n\"UF_REM\": \"\",\n\"CNPJ_REM\": \"\",\n\"IE_REM\": \"\",\n\"DESTINATARIO\": \"\",\n\"MUNICIPIO_DEST\": \"\",\n\"UF_DEST\": \"\",\n\"CNPJ_DEST\": \"\",\n\"IE_DEST\": \"\",\n\"COLETA\": \"\",\n\"ORIGEM\": \"\",\n\"UF_ORIGEM\": \"\",\n\"CNPJ_COLETA\": \"\",\n\"IE_COLETA\": \"\",\n\"ENTREGA\": \"\",\n\"DESTINO\": \"\",\n\"UF_DESTINO\": \"\",\n\"CNPJ_ENTREGA\": \"\",\n\"IE_ENTREGA\": \"\",\n\"COMPLEMENTO\": \"\",\n\"MERCADORIA\": \"\",\n\"TARIFA\": \"\",\n\"NUM_PEDIDO\": \"\",\n\"FRETE_POR_CONTA\": \"\"\n}",
+        "inputType": "binary",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        32,
+        640
+      ],
+      "id": "34120caa-4af6-5ccb-b961-38d2cdce747b",
+      "name": "Analyze document",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "CREDENCIAL_GEMINI",
+          "name": "Gemini API (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Cria o molde vazio para receber os dados consolidados do card\nlet consolidado = {\n  STATUS_AUDITORIA: \"FALTA_DADOS\", \n  MOTIVO_REVISAO: \"\",\n  CLIENTE: \"NÃO ENCONTRADO\",  \n  MUNICIPIO_CLIENTE: \"NÃO ENCONTRADO\",\n  CNPJ_CLIENTE: \"NÃO ENCONTRADO\", \n  IE_CLIENTE: \"NÃO ENCONTRADO\",\n  REMETENTE: \"NÃO ENCONTRADO\", \n  MUNICIPIO_REM: \"NÃO ENCONTRADO\",\n  UF_REM: \"NÃO ENCONTRADO\", \n  CNPJ_REM: \"NÃO ENCONTRADO\", \n  IE_REM: \"NÃO ENCONTRADO\",\n  DESTINATARIO: \"NÃO ENCONTRADO\", \n  MUNICIPIO_DEST: \"NÃO ENCONTRADO\",\n  UF_DEST: \"NÃO ENCONTRADO\", \n  CNPJ_DEST: \"NÃO ENCONTRADO\", \n  IE_DEST: \"NÃO ENCONTRADO\",\n  COLETA: \"NÃO ENCONTRADO\", \n  ORIGEM: \"NÃO ENCONTRADO\", \n  UF_ORIGEM: \"NÃO ENCONTRADO\",\n  CNPJ_COLETA: \"NÃO ENCONTRADO\", \n  IE_COLETA: \"NÃO ENCONTRADO\",\n  ENTREGA: \"NÃO ENCONTRADO\", \n  DESTINO: \"NÃO ENCONTRADO\", \n  UF_DESTINO: \"NÃO ENCONTRADO\",\n  CNPJ_ENTREGA: \"NÃO ENCONTRADO\", \n  IE_ENTREGA: \"NÃO ENCONTRADO\",\n  COMPLEMENTO: \"NÃO ENCONTRADO\", \n  MERCADORIA: \"NÃO ENCONTRADO\",\n  TARIFA: \"NÃO ENCONTRADO\", \n  NUM_PEDIDO: \"NÃO ENCONTRADO\",\n  FRETE_POR_CONTA: \"NÃO ENCONTRADO\"\n};\n\nlet docsLidos = [];\nlet motivosRejeicao = [];\n\n// 2. Extrai e guarda as respostas em JSON\nfor (const item of $input.all()) {\n  let textoBruto = \"\";\n  if (item.json && item.json.content && item.json.content.parts) {\n    textoBruto = item.json.content.parts[0].text;\n  } else if (item.json && item.json.text) {\n    textoBruto = item.json.text;\n  } else if (typeof item.json === 'string') {\n    textoBruto = item.json;\n  }\n  \n  if (!textoBruto) continue;\n  let textoLimpo = textoBruto.replace(/```json/gi, '').replace(/```/g, '').trim();\n  \n  try {\n    let objExtraido = JSON.parse(textoLimpo);\n    docsLidos.push(objExtraido);\n  } catch (erro) {\n    motivosRejeicao.push(\"Falha ao ler anexo: \" + erro.message);\n  }\n}\n\n// ==========================================\n// 🛡️ EXTRAÇÃO DE DADOS DA FONTE LIMPA (FILTRO DE CARD)\n// ==========================================\n// VITRINE: removido o fallback para um nó que não existe ('Puxar Card do Jira'), que só\n// \"funcionava\" porque um catch vazio engolia o erro. Um card por execução => .first() é o card.\nconst cardJira = $('Puxar Cards do Jira').first().json;\n\n// CNPJ do pagador no card é OPCIONAL: sem JIRA_CAMPO_CNPJ_PAGADOR configurado no Config,\n// a eleição da nota principal só pula este critério.\nconst idCampoPagador = String($('Config').first().json.JIRA_CAMPO_CNPJ_PAGADOR || \"\");\nlet cnpjPagadorJira = \"\";\ntry {\n  if (/^customfield_\\d+$/.test(idCampoPagador)) {\n    cnpjPagadorJira = cardJira.fields[idCampoPagador] || \"\"; \n  }\n  cnpjPagadorJira = cnpjPagadorJira.toString().replace(/[^0-9]/g, ''); \n} catch(e) {}\n\nlet nomeClienteJira = \"\";\ntry {\n  nomeClienteJira = $('Filtro de CARD1').first().json.DadosGerais.Cliente || $('Filtro de CARD1').first().json.DadosGerais.Cliente_Aba_Sheets || \"\";\n  nomeClienteJira = nomeClienteJira.toUpperCase().trim();\n} catch(e) {}\n\nlet palavraChaveCliente = nomeClienteJira.split(\" \")[0] || \"\";\nif (palavraChaveCliente.length < 3) {\n  palavraChaveCliente = \"\"; \n}\n\n// ==========================================\n// 3. 🎯 ELEGE A NOTA PRINCIPAL (A CASCATA)\n// ==========================================\nlet notasAprovadas = docsLidos.filter(doc => doc.STATUS_AUDITORIA === \"APROVADO\");\nlet principal = null;\n\n// 🏆 PRIORIDADE OURO: O Pagador é o REMETENTE\nif (cnpjPagadorJira !== \"\") {\n  principal = notasAprovadas.find(doc => {\n    let cnpjRem = doc.CNPJ_REM ? doc.CNPJ_REM.toString().replace(/[^0-9]/g, '') : \"\";\n    return cnpjRem === cnpjPagadorJira;\n  });\n}\n\n// 🥈 PRIORIDADE PRATA: O Pagador é o Destinatário/Cliente\nif (!principal && cnpjPagadorJira !== \"\") {\n  principal = notasAprovadas.find(doc => {\n    let cnpjCli = doc.CNPJ_CLIENTE ? doc.CNPJ_CLIENTE.toString().replace(/[^0-9]/g, '') : \"\";\n    let cnpjDest = doc.CNPJ_DEST ? doc.CNPJ_DEST.toString().replace(/[^0-9]/g, '') : \"\";\n    return (cnpjCli === cnpjPagadorJira || cnpjDest === cnpjPagadorJira);\n  });\n}\n\n// 🥉 PRIORIDADE BRONZE: Bate pelo Nome do Cliente\nif (!principal && palavraChaveCliente !== \"\") {\n  principal = notasAprovadas.find(doc => {\n     let nomeRem = doc.REMETENTE ? doc.REMETENTE.toUpperCase() : \"\";\n     let nomeCli = doc.CLIENTE ? doc.CLIENTE.toUpperCase() : \"\";\n     return nomeRem.includes(palavraChaveCliente) || nomeCli.includes(palavraChaveCliente);\n  });\n}\n\n// 🛡️ PRIORIDADE AÇO: Filtro Anti-Fazenda Clássico\nif (!principal) {\n  let notasValidas = notasAprovadas.filter(doc => doc.CFOP && doc.CFOP !== \"NÃO ENCONTRADO\" && doc.CFOP !== \"N/A\" && doc.CFOP !== \"NÃO IDENTIFICADO\" && doc.CFOP !== \"\");\n  \n  if (notasValidas.length > 1) {\n     principal = notasValidas.find(doc => {\n         let nomeRem = doc.REMETENTE ? doc.REMETENTE.toUpperCase() : \"\";\n         return !nomeRem.includes(\"FAZENDA\") && !nomeRem.includes(\"SITIO\") && !nomeRem.includes(\"ARMAZEM\") && !nomeRem.includes(\"CHACARA\");\n     });\n  }\n  \n  if (!principal && notasValidas.length > 0) {\n      principal = notasValidas[0];\n  }\n}\n\n// 🌟 O GRANDE PULO DO GATO: Fallback Final Inteligente\n// Garante que a \"Nota Principal\" será a que tem mais informações úteis.\n// Impede que o Comprovante (que tem poucos dados) roube o lugar da Nota Fiscal!\nif (!principal && notasAprovadas.length > 0) {\n  principal = notasAprovadas.reduce((prev, current) => {\n     let countPrev = Object.values(prev).filter(v => v && v !== \"NÃO ENCONTRADO\" && v !== \"N/A\" && v !== \"NÃO IDENTIFICADO\" && v !== \"\").length;\n     let countCurr = Object.values(current).filter(v => v && v !== \"NÃO ENCONTRADO\" && v !== \"N/A\" && v !== \"NÃO IDENTIFICADO\" && v !== \"\").length;\n     return countCurr > countPrev ? current : prev;\n  });\n}\n\n// ==========================================\n// 4. PREENCHE O OBJETO BASE\n// ==========================================\nif (principal) {\n  consolidado.STATUS_AUDITORIA = \"APROVADO\"; \n  \n  for (let chave in principal) {\n    let valor = principal[chave] ? principal[chave].toString().trim() : \"\";\n    \n    if (valor && valor !== \"NÃO ENCONTRADO\" && valor !== \"N/A\" && valor !== \"NÃO IDENTIFICADO\" && valor !== \"\") {\n       // 🛑 REGRA DE FERRO DA TARIFA: Ignora completamente qualquer tarifa da Nota Principal\n       if (chave === \"TARIFA\") continue;\n\n       consolidado[chave] = valor;\n    }\n  }\n} else {\n  consolidado.STATUS_AUDITORIA = \"FALTA_DADOS\";\n  let erros = docsLidos.map(d => d.MOTIVO_REVISAO).filter(m => m && m.trim() !== \"\");\n  consolidado.MOTIVO_REVISAO = erros.length > 0 ? erros.join(\" | \") : motivosRejeicao.join(\" | \");\n}\n\n// Garante que a tarifa comece vazia\nconsolidado.TARIFA = \"NÃO ENCONTRADO\";\n\n// ==========================================\n// 4.5. 🚨 APLICAÇÃO DA CARTA DE CORREÇÃO (SOBERANA)\n// ==========================================\nlet cartaCorrecao = docsLidos.find(doc => doc.STATUS_AUDITORIA === \"CARTA_CORRECAO\");\n\nif (cartaCorrecao && consolidado.STATUS_AUDITORIA === \"APROVADO\") {\n    for (let chave in cartaCorrecao) {\n        let valorCarta = cartaCorrecao[chave] ? cartaCorrecao[chave].toString().trim() : \"\";\n\n        if (valorCarta && valorCarta !== \"NÃO ENCONTRADO\" && valorCarta !== \"N/A\" && valorCarta !== \"NÃO IDENTIFICADO\" && valorCarta !== \"\" && \n            chave !== \"STATUS_AUDITORIA\" && chave !== \"MOTIVO_REVISAO\" && chave !== \"COMPLEMENTO\") {\n            \n            if (consolidado[chave] !== valorCarta) {\n                consolidado[chave] = valorCarta;\n                let avisoLogs = `[⚠️ ${chave} alterado via Carta Correção]`;\n                if (consolidado.COMPLEMENTO === \"NÃO ENCONTRADO\" || !consolidado.COMPLEMENTO) {\n                    consolidado.COMPLEMENTO = avisoLogs;\n                } else if (!consolidado.COMPLEMENTO.includes(avisoLogs)) {\n                    consolidado.COMPLEMENTO += ` ${avisoLogs}`;\n                }\n            }\n        }\n    }\n}\n\n// ==========================================\n// 5. BLINDAGEM LOGÍSTICA INTELIGENTE DOS ANEXOS SECUNDÁRIOS\n// ==========================================\nlet camposColeta = [\"COLETA\", \"ORIGEM\", \"UF_ORIGEM\", \"CNPJ_COLETA\", \"IE_COLETA\"];\nlet camposEntrega = [\"ENTREGA\", \"DESTINO\", \"UF_DESTINO\", \"CNPJ_ENTREGA\", \"IE_ENTREGA\"];\n\nfor (let doc of docsLidos) {\n  if (doc === principal) continue; \n\n  // 🚑 OPERAÇÃO RESGATE: O anexo secundário (Comprovante) é o dono da Tarifa\n  let valorTarifaDoc = doc.TARIFA ? doc.TARIFA.toString().trim() : \"\";\n  let temTarifaValida = (valorTarifaDoc && valorTarifaDoc !== \"NÃO ENCONTRADO\" && valorTarifaDoc !== \"N/A\" && valorTarifaDoc !== \"NÃO IDENTIFICADO\" && valorTarifaDoc !== \"0\" && valorTarifaDoc !== \"0,00\" && valorTarifaDoc !== \"0.00\");\n\n  if (temTarifaValida) {\n      consolidado.TARIFA = valorTarifaDoc;\n  }\n\n  // Descarta o restante se for \"Falta_Dados\" OU \"Carta_Correcao\" (já processada no 4.5)\n  if (doc.STATUS_AUDITORIA === \"FALTA_DADOS\" || doc.STATUS_AUDITORIA === \"CARTA_CORRECAO\") continue; \n\n  for (let chave in doc) {\n    if (chave === \"STATUS_AUDITORIA\" || chave === \"MOTIVO_REVISAO\" || chave === \"TARIFA\") continue;\n\n    let valor = doc[chave] ? doc[chave].toString().trim() : \"\";\n    \n    if (valor && valor !== \"NÃO ENCONTRADO\" && valor !== \"N/A\" && valor !== \"NÃO IDENTIFICADO\" && valor !== \"\") {\n       let isZero = (valor === \"0\" || valor === \"0,00\" || valor === \"0.00\" || valor === \"0,0\" || valor === \"0.0\");\n       if (isZero && consolidado[chave] !== \"NÃO ENCONTRADO\") continue;\n\n       if (camposColeta.includes(chave)) {\n           if (consolidado[chave] === \"NÃO ENCONTRADO\" || consolidado[chave] === \"NÃO IDENTIFICADO\" || consolidado[chave] === \"\") {\n               consolidado[chave] = valor;\n           }\n       } else if (camposEntrega.includes(chave)) {\n           if (consolidado[chave] === \"NÃO ENCONTRADO\" || consolidado[chave] === \"NÃO IDENTIFICADO\" || consolidado[chave] === \"\") {\n               consolidado[chave] = valor;\n           }\n       } else {\n           if (consolidado[chave] === \"NÃO ENCONTRADO\" || consolidado[chave] === \"NÃO IDENTIFICADO\" || consolidado[chave] === \"\") {\n               consolidado[chave] = valor;\n           }\n       }\n    }\n  }\n}\n\n// ==========================================\n// 6. REPESCAGEM DA FAZENDA (CRUZAMENTO ESTRITO)\n// ==========================================\nconst padroniza = (texto) => {\n    if (!texto) return \"\";\n    return texto.toString()\n        .normalize(\"NFD\")\n        .replace(/[\\u0300-\\u036f]/g, \"\") \n        .replace(/[\\r\\n\\t]/g, \" \")       \n        .replace(/[^A-Z0-9 ]/gi, \" \")   \n        .replace(/\\s+/g, \" \")            \n        .toUpperCase()\n        .trim();\n};\n\nlet semCnpjColeta = (!consolidado.CNPJ_COLETA || consolidado.CNPJ_COLETA === \"NÃO ENCONTRADO\" || consolidado.CNPJ_COLETA === \"NÃO IDENTIFICADO\" || consolidado.CNPJ_COLETA === \"\");\n\nif (semCnpjColeta) {\n    let origemMain = padroniza(consolidado.ORIGEM);\n    let ufOrigemMain = padroniza(consolidado.UF_ORIGEM);\n\n    for (let d of docsLidos) {\n        if (d === principal || d.STATUS_AUDITORIA === \"FALTA_DADOS\") continue;\n\n        let munRemAux = padroniza(d.MUNICIPIO_REM);\n        let ufRemAux = padroniza(d.UF_REM);\n        \n        let isMesmaCidade = (origemMain !== \"\" && munRemAux !== \"\" && (origemMain.includes(munRemAux) || munRemAux.includes(origemMain)));\n        let isMesmoUF = (ufOrigemMain !== \"\" && ufRemAux !== \"\" && ufOrigemMain === ufRemAux);\n\n        if (isMesmaCidade && isMesmoUF) {\n            if (d.CNPJ_REM && d.CNPJ_REM !== \"NÃO ENCONTRADO\" && d.CNPJ_REM !== \"N/A\" && d.CNPJ_REM !== \"NÃO IDENTIFICADO\") {\n                consolidado.CNPJ_COLETA = d.CNPJ_REM.toString().trim();\n            }\n            if (d.IE_REM && d.IE_REM !== \"NÃO ENCONTRADO\" && d.IE_REM !== \"N/A\" && d.IE_REM !== \"NÃO IDENTIFICADO\") {\n                consolidado.IE_COLETA = d.IE_REM.toString().trim();\n            }\n            break; \n        }\n    }\n}\n\n// ==========================================\n// 7. BLINDAGEM DO CLIENTE (FRETE CIF/FOB)\n// ==========================================\nif (consolidado.FRETE_POR_CONTA && consolidado.FRETE_POR_CONTA.includes(\"0\")) {\n    consolidado.CLIENTE = consolidado.REMETENTE;\n    consolidado.CNPJ_CLIENTE = consolidado.CNPJ_REM;\n    consolidado.MUNICIPIO_CLIENTE = consolidado.MUNICIPIO_REM;\n    consolidado.IE_CLIENTE = consolidado.IE_REM;\n} \n\n// ==========================================\n// 8. LIMPEZA DA TARIFA E RESGATE DO JIRA\n// ==========================================\nif (consolidado.TARIFA && consolidado.TARIFA !== \"NÃO ENCONTRADO\" && consolidado.TARIFA !== \"NÃO IDENTIFICADO\") {\n  consolidado.TARIFA = consolidado.TARIFA.toString().replace(/[^0-9.,]/g, '').trim();\n}\n\ntry {\n   let transportadoraLimpa = $('Filtro de CARD1').first().json.DadosGerais.Transportador; \n   consolidado.TRANSPORTADOR_JIRA = transportadoraLimpa || \"\";\n} catch(e) {\n   consolidado.TRANSPORTADOR_JIRA = \"\";\n}\n\n// 🎯 A MÁGICA ACONTECE AQUI: Forçando a captura do Número do Pedido do Jira\ntry {\n   let cardJiraAtual = $('Puxar Cards do Jira').first().json; \n   let numPedidoJira = cardJiraAtual.fields[$('Config').first().json.JIRA_CAMPO_NUM_PEDIDO] || \"\"; \n   \n   if (numPedidoJira) {\n       consolidado.NUM_PEDIDO = numPedidoJira.toString().trim();\n   }\n} catch(e) {}\n\n// ==========================================\n// 9. AUDITORIA FINAL (CONTROLE DE QUALIDADE RÍGOROSO COM TRAVA DE SEGURANÇA)\n// ==========================================\nif (consolidado.STATUS_AUDITORIA === \"APROVADO\") {\n    let camposAusentes = [];\n    \n    if (!consolidado.TARIFA || consolidado.TARIFA === \"NÃO ENCONTRADO\" || consolidado.TARIFA === \"N/A\" || consolidado.TARIFA === \"NÃO IDENTIFICADO\" || consolidado.TARIFA === \"\") {\n        camposAusentes.push(\"Tarifa\");\n    } else {\n        // 🛑 TRAVA DE SEGURANÇA: Converter para decimal e barrar se for > 1000\n        let tarifaStr = consolidado.TARIFA.replace(/\\./g, '').replace(',', '.');\n        let tarifaFloat = parseFloat(tarifaStr);\n        \n        if (tarifaFloat > 1000) {\n            camposAusentes.push(`Tarifa Absurda (R$ ${consolidado.TARIFA}) excede o teto de segurança de R$ 1.000,00`);\n        }\n    }\n    \n    if (!consolidado.COLETA || consolidado.COLETA === \"NÃO ENCONTRADO\" || consolidado.COLETA === \"N/A\" || consolidado.COLETA === \"NÃO IDENTIFICADO\" || consolidado.COLETA === \"\") {\n        camposAusentes.push(\"Nome do Local de Coleta\");\n    }\n    \n    if (!consolidado.CNPJ_COLETA || consolidado.CNPJ_COLETA === \"NÃO ENCONTRADO\" || consolidado.CNPJ_COLETA === \"N/A\" || consolidado.CNPJ_COLETA === \"NÃO IDENTIFICADO\" || consolidado.CNPJ_COLETA === \"\") {\n        camposAusentes.push(\"CNPJ da Coleta\");\n    }\n\n    if (!consolidado.IE_COLETA || consolidado.IE_COLETA === \"NÃO ENCONTRADO\" || consolidado.IE_COLETA === \"N/A\" || consolidado.IE_COLETA === \"NÃO IDENTIFICADO\" || consolidado.IE_COLETA === \"\") {\n        camposAusentes.push(\"IE da Coleta\");\n    }\n\n    if (camposAusentes.length > 0) {\n        consolidado.STATUS_AUDITORIA = \"FALTA_DADOS\";\n        consolidado.MOTIVO_REVISAO = \"Revisão manual necessária. Problemas encontrados: \" + camposAusentes.join(\", \");\n    }\n}\n\nreturn [{ json: consolidado }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        288,
+        640
+      ],
+      "id": "7d30b847-e027-5856-8889-d87ace33039a",
+      "name": "Tratamento de dados do Gemini1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.ROBO_BASE_URL }}/atualizar_tarifa_tms",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"numero_pedido\": \"{{ $('Get row(s) in sheet').item.json['NÚM PEDIDO'] }}\",\n  \"nova_tarifa\": \"{{ $('Tratamento de dados do Gemini1').item.json.TARIFA }}\"\n}",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1392,
+        624
+      ],
+      "id": "9bd19f64-b260-56db-bbcc-8bf13495e3db",
+      "name": "HTTP Request",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CREDENCIAL_ROBO",
+          "name": "Robô RPA - header X-Api-Token (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "issueComment",
+        "issueKey": "={{ $('Puxar Cards do Jira').item.json.key }}",
+        "comment": "=✅ *Atualização concluída com sucesso pelo Robô!*  A tarifa desta viagem foi ajustada automaticamente conforme as evidências em anexo.  * *Número do Pedido:* {{ $('Tratamento de dados do Gemini1').item.json.NUM_PEDIDO }} * *Nova Tarifa:* R$ {{ $json.TARIFA }}  A atualização já consta no TMS e na Planilha de Controle. 🤖",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        1840,
+        624
+      ],
+      "id": "b9499ef5-08a3-5b9d-bc9b-33bb76c61caf",
+      "name": "Add a comment",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "a06f9187-29b0-5922-8c3b-2d339c145a3a",
+              "leftValue": "={{ $json.row_number }} ",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1168,
+        640
+      ],
+      "id": "16991569-4a82-59b0-817e-7943d6a34b88",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "resource": "issueComment",
+        "issueKey": "={{ $('Puxar Cards do Jira').item.json.key }}",
+        "comment": "Não foi encontrado o número desse pedido na planilha",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        1600,
+        880
+      ],
+      "id": "34107331-e733-5d5c-96e5-be5b5eb33c27",
+      "name": "Add a comment1",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mapear Planilha do Cliente1 (ramo Atualização de Tarifa) — escolhe a planilha de controle da transportadora do card\n// e a aba do cliente.\n//\n// VITRINE: na versão original os IDs das planilhas ficavam fixos num dicionário aqui dentro.\n// Um ID errado fez o nó do Sheets falhar com \"aba não encontrada\", acusando a aba quando o\n// problema era o documento. Agora o mapa vem do nó \"Config\" (ou de n8n Variables) e a\n// ausência de mapeamento vira erro explícito, com a causa certa.\nlet transportadora = $json.TRANSPORTADOR_JIRA || $json.TRANSPORTADORA || \"\";\ntransportadora = transportadora.trim().toUpperCase();\n\nlet nomeCliente = $json.CLIENTE || \"\";\nnomeCliente = nomeCliente.trim().toUpperCase();\n\nlet mapaPlanilhas = {};\ntry {\n  mapaPlanilhas = JSON.parse($('Config').first().json.MAPA_PLANILHAS_JSON || \"{}\");\n} catch (e) {\n  throw new Error(\"Config.MAPA_PLANILHAS_JSON não é um JSON válido: \" + e.message);\n}\n\n// Busca por palavra-chave: \"GAMA\" casa com \"GAMA TRANSPORTES\" vindo do Jira\nlet idEncontrado = \"\";\nfor (const chave in mapaPlanilhas) {\n  if (transportadora.includes(chave.toUpperCase())) {\n    idEncontrado = mapaPlanilhas[chave];\n    break;\n  }\n}\n\nif (!idEncontrado) {\n  throw new Error(`Transportadora [${transportadora}] sem planilha configurada em Config.MAPA_PLANILHAS_JSON.`);\n}\n\n$json.ID_PLANILHA = idEncontrado;\n$json.NOME_ABA = nomeCliente; // a aba da planilha tem o nome do cliente\n\nreturn $json;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        640
+      ],
+      "id": "f1fbf766-6247-56c0-8081-72ebcaeee2e8",
+      "name": "Mapear Planilha do Cliente1"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $json.ID_PLANILHA }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{ $json.NOME_ABA }}",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "=NÚM PEDIDO",
+              "lookupValue": "={{ $json.NUM_PEDIDO }}"
+            }
+          ]
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRange",
+              "headerRow": 2,
+              "firstDataRow": 3
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        720,
+        640
+      ],
+      "id": "3997eac7-9017-521c-8098-1b881eeb3c44",
+      "name": "Get row(s) in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENCIAL_SHEETS",
+          "name": "Google Sheets OAuth2 (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Mapear Planilha do Cliente1').item.json.ID_PLANILHA }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{ $('Mapear Planilha do Cliente1').item.json.NOME_ABA }}",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "row_number": "={{ $('Get row(s) in sheet').item.json.row_number }}",
+            "TARIFA": "={{ $('Tratamento de dados do Gemini1').item.json.TARIFA }}"
+          },
+          "matchingColumns": [
+            "row_number"
+          ],
+          "schema": [
+            {
+              "id": "CLIENTE",
+              "displayName": "CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "MUNICIPIO CLIENTE",
+              "displayName": "MUNICIPIO CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ CLIENTE",
+              "displayName": "CNPJ CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE CLIENTE",
+              "displayName": "IE CLIENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "REMETENTE",
+              "displayName": "REMETENTE",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "MUNICIPIO REM",
+              "displayName": "MUNICIPIO REM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ REM",
+              "displayName": "CNPJ REM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE REM",
+              "displayName": "IE REM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "DESTINATÁRIO",
+              "displayName": "DESTINATÁRIO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "MUNICIPIO DEST",
+              "displayName": "MUNICIPIO DEST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ DEST",
+              "displayName": "CNPJ DEST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE DEST",
+              "displayName": "IE DEST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "COLETA",
+              "displayName": "COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "COMPLEMENTO",
+              "displayName": "COMPLEMENTO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ COLETA",
+              "displayName": "CNPJ COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE COLETA",
+              "displayName": "IE COLETA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "ENTREGA",
+              "displayName": "ENTREGA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "CNPJ ENTREGA",
+              "displayName": "CNPJ ENTREGA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "IE ENTREGA",
+              "displayName": "IE ENTREGA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "MERCADORIA",
+              "displayName": "MERCADORIA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "TARIFA",
+              "displayName": "TARIFA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "NÚM PEDIDO",
+              "displayName": "NÚM PEDIDO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "ORIGEM",
+              "displayName": "ORIGEM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "DESTINO",
+              "displayName": "DESTINO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "PPT PEDÁGIO",
+              "displayName": "PPT PEDÁGIO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "TIPO",
+              "displayName": "TIPO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "STATUS",
+              "displayName": "STATUS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "OBSERVAÇÃO",
+              "displayName": "OBSERVAÇÃO",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "OBSERVAÇÕES",
+              "displayName": "OBSERVAÇÕES",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "locationDefine": {
+            "values": {
+              "headerRow": 2,
+              "firstDataRow": 3
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1600,
+        624
+      ],
+      "id": "abde77e9-5dba-54be-8570-a25a9d74790b",
+      "name": "Update row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENCIAL_SHEETS",
+          "name": "Google Sheets OAuth2 (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pega os dados originais do nó anterior (Corrigido para .first() e apontando para o Gemini da linha de baixo)\nconst dadosGeraisGemini = $('Analyze document').first().json;\nconst linhasExistentes = $input.all();\n\n// 1. TRATAMENTO DO GEMINI\nlet dadosNovos = dadosGeraisGemini;\nif (dadosNovos.content && dadosNovos.content.parts && dadosNovos.content.parts[0].text) {\n    try {\n        let textoJson = dadosNovos.content.parts[0].text.replace(/```json/g, '').replace(/```/g, '').trim();\n        dadosNovos = JSON.parse(textoJson);\n    } catch (e) {}\n}\n\n// 2. FUNÇÃO DE LIMPEZA: Aceita números puros, ignorando traços e pontos\nconst limpar = (valor) => {\n    return valor ? valor.toString().replace(/\\D/g, '') : \"\";\n};\n\n// 3. BUSCA FLEXÍVEL\nconst buscarValor = (obj, chave) => {\n    if (!obj || typeof obj !== 'object') return \"\";\n    const chaves = Object.keys(obj);\n    const chaveEncontrada = chaves.find(k => k.toLowerCase().replace(/_/g, ' ') === chave.toLowerCase());\n    return chaveEncontrada ? obj[chaveEncontrada] : \"\";\n};\n\nlet duplicado = false;\nlet motivo = \"NADA\";\nlet log_detalhado = {};\n\nlet numeroLinha = 1;\nlet melhorPontuacao = -1;\nlet logDaMelhorLinha = {};\nlet linhaDaMelhorPontuacao = 0;\n\nconst camposNumericos = [\n    \"CNPJ CLIENTE\", \"IE CLIENTE\", \n    \"CNPJ REM\", \"IE REM\", \n    \"CNPJ DEST\", \"IE DEST\", \n    \"CNPJ COLETA\", \"IE COLETA\", \n    \"CNPJ ENTREGA\", \"IE ENTREGA\"\n];\n\nconst camposTexto = [\"MERCADORIA\"]; \nconst totalCampos = camposNumericos.length + camposTexto.length;\n\nfor (const linha of linhasExistentes) {\n    numeroLinha++;\n    const ex = linha.json;\n    \n    let acertosDestaLinha = 0;\n    let matchTotal = true;\n    let logDestaLinha = {};\n\n    // A) Compara os campos numéricos (Ctrl+F com limpeza)\n    for (const campo of camposNumericos) {\n        const valorPlanilha = ex[campo];\n        const valorGemini = buscarValor(dadosNovos, campo);\n        \n        const limpoP = limpar(valorPlanilha);\n        const limpoG = limpar(valorGemini);\n\n        const saoIguais = (limpoP === limpoG);\n\n        logDestaLinha[campo] = {\n            planilha: valorPlanilha || \"VAZIO\",\n            gemini: valorGemini || \"VAZIO\",\n            sao_iguais: saoIguais\n        };\n\n        if (saoIguais) {\n            acertosDestaLinha++;\n        } else {\n            matchTotal = false;\n        }\n    }\n\n    // B) Compara os campos de texto \n    for (const campo of camposTexto) {\n        const valorPlanilha = (ex[campo] || \"\").toString().trim().toUpperCase();\n        const valorGemini = (buscarValor(dadosNovos, campo) || \"\").toString().trim().toUpperCase();\n\n        const saoIguais = (valorPlanilha === valorGemini);\n\n        logDestaLinha[campo] = {\n            planilha: ex[campo] || \"VAZIO\",\n            gemini: buscarValor(dadosNovos, campo) || \"VAZIO\",\n            sao_iguais: saoIguais\n        };\n\n        if (saoIguais) {\n            acertosDestaLinha++;\n        } else {\n            matchTotal = false;\n        }\n    }\n\n    // C) Salva a linha mais parecida (o melhor \"Ctrl+F\")\n    if (acertosDestaLinha > melhorPontuacao) {\n        melhorPontuacao = acertosDestaLinha;\n        logDaMelhorLinha = logDestaLinha;\n        linhaDaMelhorPontuacao = numeroLinha;\n    }\n\n    // D) Verifica se a linha bateu tudo 100%\n    if (matchTotal) {\n        duplicado = true;\n        motivo = `Alerta: Registro idêntico encontrado na linha ${numeroLinha}.`;\n        log_detalhado = logDestaLinha; \n        break; \n    }\n}\n\n// Se não achou 100% igual, mostra a linha que chegou mais perto\nif (!duplicado) {\n    motivo = `Nenhuma duplicidade 100% encontrada. A linha mais parecida foi a ${linhaDaMelhorPontuacao} (com ${melhorPontuacao} de ${totalCampos} campos iguais).`;\n    log_detalhado = logDaMelhorLinha;\n}\n\nreturn {\n    duplicado: duplicado,\n    motivo_duplicado: motivo,\n    debug_comparacao: log_detalhado,\n    ...dadosGeraisGemini \n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        944,
+        640
+      ],
+      "id": "16ddaff0-208c-5432-ad24-be604689f8a2",
+      "name": "Checa duplicidade1"
+    },
+    {
+      "parameters": {
+        "content": "## Atualização de Tarifa",
+        "height": 464,
+        "width": 2512,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -480,
+        544
+      ],
+      "typeVersion": 1,
+      "id": "cc13503b-3e23-5fa3-b74c-dbb5db94305a",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "## Análise dos documentos",
+        "height": 432,
+        "width": 1668,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -768,
+        -160
+      ],
+      "typeVersion": 1,
+      "id": "cd718a93-86d1-5850-80e7-7f416853ba84",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "## Pareamento de informações na Base de Dados e Preparação para preencher na TMS\n\n",
+        "height": 272,
+        "width": 912,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1264,
+        -320
+      ],
+      "typeVersion": 1,
+      "id": "afc51511-3678-5c9d-bfef-16e6b7e47c75",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "## Checando se há duplicidade de pedido",
+        "height": 256,
+        "width": 560,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        2432,
+        -624
+      ],
+      "typeVersion": 1,
+      "id": "871c65a0-39a6-5a03-92ca-4506ebc9eb17",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "## Caminho final: Criação de pedido\n",
+        "height": 416,
+        "width": 1456,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        3456,
+        -368
+      ],
+      "typeVersion": 1,
+      "id": "3e37f089-925c-5e21-a7b7-ebab0ca9f289",
+      "name": "Sticky Note5"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        5856,
+        1120
+      ],
+      "id": "61a74b44-c975-5a47-a390-35bd0fa54e37",
+      "name": "No Operation, do nothing"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        5728,
+        -704
+      ],
+      "id": "ee2f2e14-f555-5676-860c-b02f2b41c646",
+      "name": "No Operation, do nothing1"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -1312,
+        1104
+      ],
+      "id": "9d6d7d39-b26b-5a9b-8e1d-20c4dccdd8b8",
+      "name": "No Operation, do nothing2"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3216,
+        448
+      ],
+      "id": "8742f578-b02f-52ec-af2a-a6035030f639",
+      "name": "No Operation, do nothing3"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.mimeType }}",
+                    "rightValue": "pdf",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    },
+                    "id": "6d831fb8-7490-52cd-8ddf-a75b43eef7d5"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "21904299-a4d8-5b42-bd6e-47bd0874a338",
+                    "leftValue": "={{ $json.mimeType }}",
+                    "rightValue": "image",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        -320,
+        -16
+      ],
+      "id": "3eb380cf-74bd-511b-9d85-00e127a02998",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "resource": "document",
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-3.1-flash-lite",
+          "mode": "list",
+          "cachedResultName": "models/gemini-3.1-flash-lite"
+        },
+        "text": "=Você é um Auditor Fiscal e Logístico Sênior de altíssimo rigor. Sua função é analisar o documento anexo, extrair mentalmente os dados cruzando-os com o nosso sistema (Jira) e DEFINIR de que tipo ele é.\n\nDADOS ESPERADOS DO SISTEMA (Jira):\nDADOS GERAIS DO CARD: {{ JSON.stringify($('Filtro de CARD').item.json.DadosGerais) }}\nCHAVE DO CARD: {{ $('Puxar Cards do Jira').item.json.key }}\nRESUMO/TÍTULO DO CARD: {{ $('Puxar Cards do Jira').item.json.fields.summary }}\n\nDICAS DE CONTEXTO DO FORMULÁRIO (ATENÇÃO ESPECIAL):\nTem Nota da Fazenda/Coleta?: {{ $('Filtro de CARD').item.json.TEM_COLETA }} (Se for \"Não\", a chance é altíssima de não ter nota fiscal complementar).\nTem Carta de Correção?: {{ $('Filtro de CARD').item.json.TEM_CARTA_CORRECAO }} (Se for \"Não\", a chance é altíssima de não ter carta de correção).\nLeve essas respostas fortemente em consideração para ajudar e facilitar a sua classificação do documento.\n\nREGRAS DE ANÁLISE PRÉVIA (OBRIGATÓRIAS PARA CLASSIFICAR CORRETAMENTE):\nDISTINÇÃO FISCAL (NAVEGAÇÃO VISUAL OBRIGATÓRIA): Cabeçalho superior da nota = REMETENTE. Para extrair o DESTINATÁRIO, encontre o título exato \"DESTINATÁRIO/REMETENTE\" impresso no meio da nota. Copie o NOME e o CNPJ que estão na PRIMEIRA LINHA imediatamente abaixo deste título! REGRA ABSOLUTA: Copie exatamente o que está nesse quadro, MESMO QUE SEJA IDÊNTICO ao Remetente (em notas de transferência isso é 100% normal e correto, não tente corrigir). IGNORE completamente os quadros de \"INFORMAÇÕES DO LOCAL DE ENTREGA\" e \"TRANSPORTADOR\".\n\nCLIENTE DA NOTA (REGRA SOBERANA DO FRETE): Encontre o campo \"FRETE POR CONTA\". Se for \"0\" (Emitente), o campo \"CLIENTE\" DEVE ser preenchido OBRIGATORIAMENTE com o NOME e CNPJ do REMETENTE. Se for \"1\" (Destinatário), o \"CLIENTE\" DEVE ser o DESTINATÁRIO. ATENÇÃO CRÍTICA: Esta regra física da nota ESMAGA qualquer informação do Jira.\n\nCLASSIFICAÇÃO DO DOCUMENTO (PASSO MAIS IMPORTANTE E DECISIVO):\nAvalie o documento e defina em qual destas categorias exatas ele se encaixa. O valor definido aqui DEVE ser exatamente o que vai no campo \"TIPO_DOCUMENTO\":\n\n\"APROVADO\" (Nota Fiscal Principal): É a DANFE oficial da operação principal. Gatilho: O Remetente ou Destinatário da nota tem o MESMO NOME (ou faz parte da mesma Razão Social) do Cliente do Jira. REGRA DE TOLERÂNCIA DE NOME: O Jira usa siglas ou nomes curtos (ex: \"BETA\"). Se a nota tiver a razão social completa (ex: \"BETA INDUSTRIA DE ALIMENTOS S.A\"), considere ISSO COMO UM MATCH PERFEITO e classifique como APROVADO.\n\n\"NOTA_COMPLEMENTAR\": É uma DANFE de apoio.\nGatilho Supremo e Inquestionável: Se o NOME do REMETENTE (impresso no cabeçalho da nota) FOR COMPLETAMENTE DIFERENTE do Cliente Oficial da Operação descrito no Jira, ESTA NOTA É OBRIGATORIAMENTE UMA \"NOTA_COMPLEMENTAR\".\nExemplo prático: Se o cliente no Jira é 'BETA', e o Remetente da nota é 'JOAO DAS NEVES' (nenhuma semelhança ou relação de nome), classifique como NOTA_COMPLEMENTAR imediatamente. DETALHE: SÓ EXISTE NOTA COMPLEMENTAR SE TIVER MAIS QUE UMA NOTA FISCAL, caso só tenha uma, aquela é a nota principal.\n\n\"CARTA_CORRECAO\": Documento (geralmente com o título \"Carta Correção Eletrônica\") emitido para corrigir falhas da nota fiscal oficial.\n\nOBSERVAÇÃO CRUCIAL (SALVA-VIDAS): Se você perceber que está analisando um documento parcial, um e-mail de apoio, ou uma DANFE secundária que não possui os dados principais da operação que batem com o Jira, NÃO defina o status como \"FALTA_DADOS\". Você DEVE classificar OBRIGATORIAMENTE como \"NOTA_COMPLEMENTAR\".\n\nREGRA ESTRITA DE FORMATAÇÃO:\nRetorne APENAS um objeto JSON perfeitamente válido. NÃO inclua a marcação ```json. Não use quebras de linha dentro dos valores. Substitua aspas duplas internas por aspas simples.\n\n{\n\"TIPO_DOCUMENTO\": \"APROVADO ou NOTA_COMPLEMENTAR ou CARTA_CORRECAO\"\n}",
+        "inputType": "binary",
+        "options": {
+          "maxOutputTokens": 8192
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        -128,
+        -128
+      ],
+      "id": "f6dfb7d3-5098-5fc2-9a6c-93c0928418e7",
+      "name": "AGENTE Classificador",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "CREDENCIAL_GEMINI",
+          "name": "Gemini API (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "document",
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-3.1-flash-lite",
+          "mode": "list",
+          "cachedResultName": "models/gemini-3.1-flash-lite"
+        },
+        "text": "=Você é um Auditor Logístico de altíssimo rigor. Sua função é analisar a imagem anexa (Print de WhatsApp, E-mail ou Tabela de Excel), identificar a tarifa do frete cruzando com o nosso sistema (Jira) e retornar os dados precisos.\n\nDADOS ESPERADOS DO SISTEMA (Jira):\nCHAVE DO CARD: {{ $('Puxar Cards do Jira').item.json.key }}\nRESUMO/TÍTULO DO CARD: {{ $('Puxar Cards do Jira').item.json.fields.summary }}\nDESCRIÇÃO E OBSERVAÇÕES DO CARD: {{ $('Puxar Cards do Jira').item.json.fields.description }}\nTARIFA INFORMADA PELO USUÁRIO NO FORMULÁRIO: {{ $('Filtro de CARD').item.json.TARIFA_INFORMADA }}\n\nOBJETIVO DA ANÁLISE:\nExtrair o número do frete (TARIFA) da imagem e validá-lo. ISENÇÃO FISCAL: NÃO exija CNPJ/CFOP para este documento.\n\nREGRA ABSOLUTA DE TARIFA:\nA sua base principal de valor é a \"TARIFA INFORMADA PELO USUÁRIO\" acima. Valide se esse número consta na imagem.\nATENÇÃO CRÍTICA ÀS OBSERVAÇÕES: Verifique se a Descrição ou as Observações do card informam valores adicionais somados à tarifa base (ex: '300,00 + 10,00 Estadia = 310,00'). Se houver essa soma, o valor que você DEVE retornar é OBRIGATORIAMENTE o VALOR TOTAL FINAL.\nExtraia APENAS o valor numérico final. NUNCA inclua moedas (R$), letras ou unidades de medida (ex: 205,00).\n\nSe o comprovante mostrar mais de uma tarifa para locais diferentes, CRUZE as informações com os dados do Jira que você recebeu. Escolha EXCLUSIVAMENTE a tarifa que corresponde ao local desta viagem específica. NUNCA retorne dois valores ou palavras como 'ou' (ex: NUNCA responda '205,00 ou 210,00'). Use a lógica para deduzir a tarifa final e retorne APENAS UM número vencedor.\n\nREGRA ESTRITA DE FORMATAÇÃO:\nRetorne APENAS um objeto JSON perfeitamente válido. NÃO inclua a marcação ```json. Não use quebras de linha dentro dos valores. Substitua aspas duplas internas por aspas simples.\n\nFormato de Saída Obrigatório:\n{\n\"STATUS_AUDITORIA\": \"APROVADO\",\n\"TARIFA\": \"\"\n}",
+        "inputType": "binary",
+        "options": {
+          "maxOutputTokens": 8192
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        -128,
+        80
+      ],
+      "id": "872e5322-6532-5a61-a845-aa0badab6a6f",
+      "name": "AGENTE Extrator tarifa",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "CREDENCIAL_GEMINI",
+          "name": "Gemini API (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "document",
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-3.1-flash-lite",
+          "mode": "list",
+          "cachedResultName": "models/gemini-3.1-flash-lite"
+        },
+        "text": "=Você é um Auditor Fiscal e Logístico Sênior de altíssimo rigor. Sua função é extrair os dados do documento anexo cruzando-os com o nosso sistema (Jira) e aplicar regras de negócio estritas.\n\nDADOS ESPERADOS DO SISTEMA (Jira):\nDADOS GERAIS DO CARD: {{ JSON.stringify($('Filtro de CARD').item.json.DadosGerais) }}\nCHAVE DO CARD: {{ $('Puxar Cards do Jira').item.json.key }}\nRESUMO/TÍTULO DO CARD: {{ $('Puxar Cards do Jira').item.json.fields.summary }}\nDESCRIÇÃO E OBSERVAÇÕES DO CARD: {{ $('Puxar Cards do Jira').item.json.fields.description }}\n\nTIPO DO DOCUMENTO DETECTADO PELO CLASSIFICADOR: {{ $('AGENTE Classificador').item.json.content.parts[0].text }}\n(ATENÇÃO: Baseie a sua extração estritamente no TIPO_DOCUMENTO acima).\n\nREGRAS DE BLOQUEIO DE CLIENTES (VERIFICAÇÃO IMEDIATA):\nAntes de extrair os dados, verifique quem são as empresas envolvidas. Se o Cliente, Remetente ou Destinatário for algum destes abaixo, ABORTE a extração detalhada:\nClientes ALFA bloqueados: Cliente Epsilon, Cliente Zeta ou Cliente Eta.\nClientes GAMA bloqueados: Cliente Teta ou Cliente Iota.\nAção: Defina \"STATUS_AUDITORIA\": \"FALTA_DADOS\" e \"MOTIVO_REVISAO\": \"Cliente bloqueado para automação temporariamente\".\n\n--- REGRAS SE O TIPO FOR \"APROVADO\" ---\n\nDISTINÇÃO FISCAL (NAVEGAÇÃO VISUAL OBRIGATÓRIA): Cabeçalho superior da nota = REMETENTE. Para extrair o DESTINATÁRIO, encontre o título exato \"DESTINATÁRIO/REMETENTE\" impresso no meio da nota. Copie o NOME e o CNPJ que estão na PRIMEIRA LINHA imediatamente abaixo deste título! REGRA ABSOLUTA: Copie exatamente o que está nesse quadro, MESMO QUE SEJA IDÊNTICO ao Remetente (em notas de transferência isso é 100% normal e correto, não tente corrigir). IGNORE completamente os quadros de \"INFORMAÇÕES DO LOCAL DE ENTREGA\" e \"TRANSPORTADOR\" na hora de preencher o Destinatário. Extraia as Cidades/UFs fiscais para \"MUNICIPIO_REM\", \"UF_REM\", \"MUNICIPIO_DEST\", \"UF_DEST\".\n\nCLIENTE DA NOTA (REGRA SOBERANA DO FRETE): Encontre o campo \"FRETE POR CONTA\". Se for \"0\" (Emitente), o campo \"CLIENTE\" do JSON DEVE ser preenchido OBRIGATORIAMENTE com o NOME e CNPJ do REMETENTE. Se for \"1\" (Destinatário), o \"CLIENTE\" do JSON DEVE ser o DESTINATÁRIO.\nATENÇÃO CRÍTICA: Esta regra física da nota ESMAGA qualquer informação do Jira. É expressamente PROIBIDO copiar o cliente do Jira para este campo se a regra do Frete apontar para a outra empresa. Preencha o \"CLIENTE\" estritamente com base em quem está pagando o frete no papel!\n\nREGRA DE VENDA (ICMS): Se a \"NATUREZA DA OPERAÇÃO\" contiver \"VENDA\" e as UFs fiscais forem diferentes (ex: GO para SP) -> REJEITE (STATUS: \"FALTA_DADOS\"). UFs iguais -> APROVADO.\n\nREGRA CASCATA DE COLETA (ORIGEM FÍSICA):\nPrioridade de Nomenclatura: Busque nos Dados Adicionais por \"Retirada\", depois por \"Coleta\" e, por último, onde a mercadoria foi \"adquirida\".\nFallback de Documento Duplo: Se houver uma Nota Complementar anexada, a coleta DEVE ser extraída dela, ignorando a Principal. Normalmente a nota secundária que possui esse local de coleta, tem \"coleta\" no nome do arquivo.\nFallback do Próprio Cliente: Se só houver uma nota e o local de coleta não for achado, considere as informações/endereço do próprio CLIENTE da operação como local de COLETA/ORIGEM.\n\nREGRA CASCATA DE ENTREGA (DESTINO FÍSICO):\nPrioridade de Nomenclatura: Busque nos Dados Adicionais seguindo estritamente esta ordem: Primeiro \"Transb\", \"Transbordo\" ou \"transbord\". Se não achar, procure \"Entrega\" ou \"Local de Entrega\". Se não achar, procure \"Descarga\" ou \"Local de Descarga\".\nFallback do Destinatário: Caso não ache o local de entrega nos dados adicionais seguindo a cascata, assuma as informações e endereço do DESTINATÁRIO como local de ENTREGA/DESTINO.\n\nREGRAS ESPECÍFICAS DE EXCEÇÃO (TRANSPORTADORES):\nSIGMA, DELTA e DEMAIS CLIENTES: Aplicam-se apenas as regras gerais acima.\nALFA (Agricola Kappa e Agricola Lambda): Frequentemente não possuem coleta explícita, pois a coleta é o próprio cliente/remetente (Aplique o Fallback do Próprio Cliente).\nALFA (Mu do Brasil): Procure o local de coleta após frases como \"mercadoria origem de terceiros/armazém...\". Eles normalmente não informam entrega, logo, aplique o Fallback do Destinatário direto.\n\n--- REGRAS SE O TIPO FOR \"NOTA_COMPLEMENTAR\" ---\nOBJETIVO ÚNICO: Extrair o Local de Coleta ou Entrega FÍSICO.\nAÇÃO: Ignore totalmente divergências de CNPJs com o Jira. NÃO REJEITE a nota por isso.\nEXTRAÇÃO: Aplique as Regras Cascatas de Coleta/Entrega citadas acima. Deixe os dados fiscais (Remetente/Destinatário) em branco se não forem o foco.\nSTATUS_AUDITORIA OBRIGATÓRIO: \"NOTA_COMPLEMENTAR\"\n\n--- REGRAS SE O TIPO FOR \"CARTA_CORRECAO\" ---\nOBJETIVO: Corrigir informações incorretas ou faltantes da Nota Fiscal Principal.\nEXTRAÇÃO OBRIGATÓRIA: Procure especificamente pela seção ou quadro chamado \"Descrição da correção\". As informações que estiverem, se e somente se, DENTRO dessa descrição SÃO SOBERANAS. Elas DEVEM substituir imediatamente as informações correspondentes lidas na nota oficial ou preencher os dados que estavam faltando. Ignore outros dados ao redor que não façam parte da correção.\nSTATUS_AUDITORIA OBRIGATÓRIO: \"CARTA_CORRECAO\"\n\nTOLERÂNCIA ZERO PARA INVENÇÕES: Proibido deduzir dados não visíveis além dos fallbacks autorizados.\n\nREGRA DE VALIDAÇÃO DE DOCUMENTOS (CNPJ/CPF) E PROIBIÇÃO DE RECICLAGEM (\"ANTI-ROUBO\"):\nREGRA DE PESSOA FÍSICA (CPF COMO CNPJ): É muito comum que locais de coleta sejam registrados por Pessoas Físicas. Se encontrar um CPF (11 dígitos) associado ao Local de Coleta, EXTRAIA esse CPF para o campo \"CNPJ_COLETA\". Só faça isso caso não encontre um CNPJ da coleta ou o IE da coleta.\nA Inscrição Estadual da Coleta (IE_COLETA) NÃO é obrigatória APENAS SE você encontrar o CNPJ_COLETA (ou o CPF).\nA Inscrição Estadual da Entrega (IE_ENTREGA) NÃO é obrigatória APENAS SE você encontrar o CNPJ_ENTREGA.\n\nREGRA ANTI-ROUBO: NUNCA reaproveite ou \"recicle\" o documento da Entrega para preencher o da Coleta (e vice-versa). O documento (CNPJ ou CPF) da Coleta DEVE estar textualmente associado à Coleta.\nATENÇÃO CRÍTICA (REPROVAÇÃO): Se a Coleta não tiver um CNPJ ou CPF próprio do lado dela no texto, NÃO pegue o documento da Entrega para preencher o vazio. Você DEVE deixar o CNPJ_COLETA vazio e rejeitar a nota. Defina \"STATUS_AUDITORIA\": \"FALTA_DADOS\" e \"MOTIVO_REVISAO\": \"Falta CNPJ/CPF exclusivo do local de coleta\".\n\nREGRA ESTRITA DE FORMATAÇÃO:\nRetorne APENAS um objeto JSON perfeitamente válido. NÃO inclua a marcação ```json. Não use quebras de linha dentro dos valores. Substitua aspas duplas internas por aspas simples.\n\nFormato de Saída Obrigatório:\n{\n\"STATUS_AUDITORIA\": \"APROVADO ou FALTA_DADOS ou NOTA_COMPLEMENTAR ou CARTA_CORRECAO\",\n\"MOTIVO_REVISAO\": \"\",\n\"CLIENTE\": \"\",\n\"MUNICIPIO_CLIENTE\": \"\",\n\"CNPJ_CLIENTE\": \"\",\n\"IE_CLIENTE\": \"\",\n\"REMETENTE\": \"\",\n\"MUNICIPIO_REM\": \"\",\n\"UF_REM\": \"\",\n\"CNPJ_REM\": \"\",\n\"IE_REM\": \"\",\n\"DESTINATARIO\": \"\",\n\"MUNICIPIO_DEST\": \"\",\n\"UF_DEST\": \"\",\n\"CNPJ_DEST\": \"\",\n\"IE_DEST\": \"\",\n\"COLETA\": \"\",\n\"ORIGEM\": \"\",\n\"UF_ORIGEM\": \"\",\n\"CNPJ_COLETA\": \"\",\n\"IE_COLETA\": \"\",\n\"ENTREGA\": \"\",\n\"DESTINO\": \"\",\n\"UF_DESTINO\": \"\",\n\"CNPJ_ENTREGA\": \"\",\n\"IE_ENTREGA\": \"\",\n\"COMPLEMENTO\": \"\",\n\"MERCADORIA\": \"\",\n\"NUM_PEDIDO\": \"\",\n\"FRETE_POR_CONTA\": \"\",\n\"CFOP\": \"\",\n\"DESCRICAO_DA_CORRECAO_ENCONTRADA\": \"\"\n}",
+        "inputType": "binary",
+        "options": {
+          "maxOutputTokens": 8192
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        304,
+        -80
+      ],
+      "id": "5b94e803-5b02-5fca-a017-f55d7b69cf5e",
+      "name": "AGENTE Extrator notas",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "CREDENCIAL_GEMINI",
+          "name": "Gemini API (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        64,
+        -48
+      ],
+      "id": "00bd9afc-74ae-5295-a22e-751f283a5e6a",
+      "name": "Merge"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        544,
+        32
+      ],
+      "id": "8b72c432-8319-53b9-ae46-2eb03e5ba67e",
+      "name": "Merge1"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "68160514-fe29-53e8-814e-2e1ab809ec48",
+              "name": "JIRA_JQL",
+              "value": "={{ $vars.JIRA_JQL || 'project = PROJ AND statusCategory != Done ORDER BY created ASC' }}",
+              "type": "string"
+            },
+            {
+              "id": "9b5e311e-d773-5e0c-8295-61d8cb74d014",
+              "name": "ROBO_BASE_URL",
+              "value": "={{ $vars.ROBO_BASE_URL || 'https://SEU-TUNEL.exemplo.invalid' }}",
+              "type": "string"
+            },
+            {
+              "id": "87277600-0496-5aca-bdd5-401fbf150bdc",
+              "name": "PLANILHA_BASES_ID",
+              "value": "={{ $vars.PLANILHA_BASES_ID || 'PREENCHER_ID_PLANILHA_BASES' }}",
+              "type": "string"
+            },
+            {
+              "id": "a11a7f8a-cfd7-599d-a315-369a92edcbcc",
+              "name": "MAPA_PLANILHAS_JSON",
+              "value": "={{ $vars.MAPA_PLANILHAS_JSON || '{\"ALFA\":\"PREENCHER_ID_PLANILHA_ALFA\",\"GAMA\":\"PREENCHER_ID_PLANILHA_GAMA\",\"DELTA\":\"PREENCHER_ID_PLANILHA_DELTA\",\"SIGMA\":\"PREENCHER_ID_PLANILHA_SIGMA\"}' }}",
+              "type": "string"
+            },
+            {
+              "id": "c8f72ba3-5624-5a40-96c3-d251522f8d93",
+              "name": "JIRA_CAMPO_TIPO_SOLICITACAO",
+              "value": "={{ $vars.JIRA_CAMPO_TIPO_SOLICITACAO || 'customfield_PREENCHER_TIPO_SOLICITACAO' }}",
+              "type": "string"
+            },
+            {
+              "id": "d9a26005-8f0c-59b5-ab4e-e8189d665cbe",
+              "name": "JIRA_CAMPO_NUM_PEDIDO",
+              "value": "={{ $vars.JIRA_CAMPO_NUM_PEDIDO || 'customfield_PREENCHER_NUM_PEDIDO' }}",
+              "type": "string"
+            },
+            {
+              "id": "de051c35-e1bb-5c7a-897a-80abce6162ed",
+              "name": "JIRA_CAMPO_CNPJ",
+              "value": "={{ $vars.JIRA_CAMPO_CNPJ || 'customfield_PREENCHER_CNPJ' }}",
+              "type": "string"
+            },
+            {
+              "id": "51de5052-eb1b-5a37-912d-42b3366c3bdc",
+              "name": "JIRA_CAMPO_COLETA",
+              "value": "={{ $vars.JIRA_CAMPO_COLETA || 'customfield_PREENCHER_COLETA' }}",
+              "type": "string"
+            },
+            {
+              "id": "7b690676-d44e-575e-8352-7b9b4bfb017d",
+              "name": "JIRA_CAMPO_ENTREGA",
+              "value": "={{ $vars.JIRA_CAMPO_ENTREGA || 'customfield_PREENCHER_ENTREGA' }}",
+              "type": "string"
+            },
+            {
+              "id": "90b4d979-6cd1-5ad7-8707-34234de1c7c7",
+              "name": "JIRA_CAMPO_PRODUTO",
+              "value": "={{ $vars.JIRA_CAMPO_PRODUTO || 'customfield_PREENCHER_PRODUTO' }}",
+              "type": "string"
+            },
+            {
+              "id": "a83e9459-76a8-514f-ae63-df4eb856176b",
+              "name": "JIRA_CAMPO_OBSERVACOES",
+              "value": "={{ $vars.JIRA_CAMPO_OBSERVACOES || 'customfield_PREENCHER_OBSERVACOES' }}",
+              "type": "string"
+            },
+            {
+              "id": "1e509978-cd8a-5858-895d-a5fcc550c6a5",
+              "name": "JIRA_CAMPO_TARIFA",
+              "value": "={{ $vars.JIRA_CAMPO_TARIFA || 'customfield_PREENCHER_TARIFA' }}",
+              "type": "string"
+            },
+            {
+              "id": "f6d18c55-e976-5fa0-a2b6-20b0497c27b7",
+              "name": "JIRA_CAMPO_TEM_NOTA_COLETA",
+              "value": "={{ $vars.JIRA_CAMPO_TEM_NOTA_COLETA || 'customfield_PREENCHER_TEM_NOTA_COLETA' }}",
+              "type": "string"
+            },
+            {
+              "id": "5629c413-a12e-5548-a771-6cadbee1d8df",
+              "name": "JIRA_CAMPO_TEM_CARTA_CORRECAO",
+              "value": "={{ $vars.JIRA_CAMPO_TEM_CARTA_CORRECAO || 'customfield_PREENCHER_TEM_CARTA_CORRECAO' }}",
+              "type": "string"
+            },
+            {
+              "id": "a6308886-46bc-556a-853f-c61ba0abb748",
+              "name": "JIRA_CAMPO_TRANSPORTADOR",
+              "value": "={{ $vars.JIRA_CAMPO_TRANSPORTADOR || 'customfield_PREENCHER_TRANSPORTADOR' }}",
+              "type": "string"
+            },
+            {
+              "id": "cabea029-4fc5-5811-b87d-de263f64ba86",
+              "name": "JIRA_CAMPO_CNPJ_PAGADOR",
+              "value": "={{ $vars.JIRA_CAMPO_CNPJ_PAGADOR || 'customfield_PREENCHER_CNPJ_PAGADOR' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -1504,
+        32
+      ],
+      "id": "62d964bd-6275-5990-9f38-251808637aab",
+      "name": "Config"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "0e380d12-3c28-56ea-9442-29fb0b47a17c",
+              "leftValue": "={{ ['ALFA'].includes(($json.clienteLimpo || '').toUpperCase().trim()) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -624,
+        -236
+      ],
+      "id": "521f4e4e-5e3e-5e42-b0a8-73f48b7fc857",
+      "name": "Bloqueio: Transportadora bloqueada?"
+    },
+    {
+      "parameters": {
+        "resource": "issueComment",
+        "issueKey": "={{ $('Puxar Cards do Jira').item.json.key }}",
+        "comment": "Olá! Este card não foi processado pelo robô. Motivo: os pedidos desta transportadora são criados diretamente por ela. Nenhum pedido foi criado no TMS e nenhuma linha foi gravada na planilha.",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -404,
+        -436
+      ],
+      "id": "2a41bc29-86e5-5ff2-b026-14aaa39360dd",
+      "name": "Aviso: Transportadora bloqueada",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CREDENCIAL_JIRA",
+          "name": "Jira Cloud (configure no n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Configuração (vitrine)\n1. Preencha o nó **Config** (ou crie n8n Variables com os mesmos nomes), inclusive os IDs dos campos do Jira `JIRA_CAMPO_*` (`customfield_<número>` da sua instância).\n2. Credenciais no gerenciador do n8n: Gemini, Google Sheets, Jira e **Header Auth** do robô (`X-Api-Token`).\n3. **1 card por execução** (limit = 1 no Jira): os nós Code consolidam todos os anexos da execução num único pedido.\n4. Nunca desligar verificação TLS; use `NODE_EXTRA_CA_CERTS` com a CA corporativa.",
+        "height": 300,
+        "width": 420,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1704,
+        -328
+      ],
+      "id": "2685c964-b736-56a4-8bb5-240f8d6afef7",
+      "name": "Sticky Note Config"
+    }
+  ],
+  "connections": {
+    "Gatilho de tempo": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Puxar Cards do Jira": {
+      "main": [
+        [
+          {
+            "node": "Desvio: Criação vs Atualização",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filtro de CARD": {
+      "main": [
+        [
+          {
+            "node": "Bloqueio: Transportadora bloqueada?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Puxar Anexos": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tratamento de dados do Gemini": {
+      "main": [
+        [
+          {
+            "node": "Gemini leu com sucesso?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini leu com sucesso?": {
+      "main": [
+        [
+          {
+            "node": "Checar CFOP",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Aviso: Erro de Leitura",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cliente Encontrado?": {
+      "main": [
+        [
+          {
+            "node": "Mapear Planilha do Cliente",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Aviso: Cliente não Encontrado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Dados Pedágio": {
+      "main": [
+        [
+          {
+            "node": "Precisa de Pedágio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Precisa de Pedágio?": {
+      "main": [
+        [
+          {
+            "node": "Criar Linha na Planilha",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "BOT Rotas Brasil (Python)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "BOT Rotas Brasil (Python)": {
+      "main": [
+        [
+          {
+            "node": "Criar Linha na Planilha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "BOT TMS (Python)": {
+      "main": [
+        [
+          {
+            "node": "Pedido TMS Criado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Criar Linha na Planilha": {
+      "main": [
+        [
+          {
+            "node": "Aguardar Dados",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Buscar Tabela de Adiantamentos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar Tabela de Adiantamentos": {
+      "main": [
+        [
+          {
+            "node": "Aguardar Dados",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Aguardar Dados": {
+      "main": [
+        [
+          {
+            "node": "Calcular % Adiantamento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calcular % Adiantamento": {
+      "main": [
+        [
+          {
+            "node": "BOT TMS (Python)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pedido TMS Criado?": {
+      "main": [
+        [
+          {
+            "node": "Gravar Num do Pedido na Planilha",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Jira: Comentar erro TMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jira: Comentar Protocolo": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checar CFOP": {
+      "main": [
+        [
+          {
+            "node": "Checar Unid. Emb",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checar Unid. Emb": {
+      "main": [
+        [
+          {
+            "node": "Regra Unidade SP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match Transportador - Cliente": {
+      "main": [
+        [
+          {
+            "node": "Consolidador Final TMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consolidador Final TMS": {
+      "main": [
+        [
+          {
+            "node": "Cliente Encontrado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Regra Unidade SP": {
+      "main": [
+        [
+          {
+            "node": "Match Transportador - Cliente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Puxa linhas da planilha": {
+      "main": [
+        [
+          {
+            "node": "Checa duplicidade",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checa duplicidade": {
+      "main": [
+        [
+          {
+            "node": "Há duplicidade?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Há duplicidade?": {
+      "main": [
+        [
+          {
+            "node": "Aviso: Rota Inválida",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Dados Pedágio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar Num do Pedido na Planilha": {
+      "main": [
+        [
+          {
+            "node": "Jira: Comentar Protocolo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mapear Planilha do Cliente": {
+      "main": [
+        [
+          {
+            "node": "Puxa linhas da planilha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Desvio: Criação vs Atualização": {
+      "main": [
+        [
+          {
+            "node": "Filtro de CARD",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Filtro de CARD1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filtro de CARD1": {
+      "main": [
+        [
+          {
+            "node": "Puxar Anexos1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Puxar Anexos1": {
+      "main": [
+        [
+          {
+            "node": "Analyze document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze document": {
+      "main": [
+        [
+          {
+            "node": "Tratamento de dados do Gemini1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tratamento de dados do Gemini1": {
+      "main": [
+        [
+          {
+            "node": "Mapear Planilha do Cliente1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Update row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Add a comment1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mapear Planilha do Cliente1": {
+      "main": [
+        [
+          {
+            "node": "Get row(s) in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s) in sheet": {
+      "main": [
+        [
+          {
+            "node": "Checa duplicidade1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update row in sheet": {
+      "main": [
+        [
+          {
+            "node": "Add a comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checa duplicidade1": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jira: Comentar erro TMS": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aviso: Rota Inválida": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aviso: Cliente não Encontrado": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aviso: Erro de Leitura": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Operation, do nothing1": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add a comment": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add a comment1": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Operation, do nothing": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Operation, do nothing2": {
+      "main": [
+        []
+      ]
+    },
+    "No Operation, do nothing3": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "AGENTE Classificador",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ],
+        [
+          {
+            "node": "AGENTE Extrator tarifa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AGENTE Classificador": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AGENTE Extrator tarifa": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "AGENTE Extrator notas": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "AGENTE Extrator notas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge1": {
+      "main": [
+        [
+          {
+            "node": "Tratamento de dados do Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Puxar Cards do Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bloqueio: Transportadora bloqueada?": {
+      "main": [
+        [
+          {
+            "node": "Aviso: Transportadora bloqueada",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Puxar Anexos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aviso: Transportadora bloqueada": {
+      "main": [
+        [
+          {
+            "node": "No Operation, do nothing3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "tags": []
+}
